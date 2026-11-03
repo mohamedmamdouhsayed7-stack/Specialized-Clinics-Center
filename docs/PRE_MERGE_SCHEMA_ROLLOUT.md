@@ -7,6 +7,13 @@ value. They do not delete or rewrite existing business rows. PostgreSQL cannot
 drop an enum value with a simple down migration, and nullable feature rows are
 not compatible with the previous application's assumptions.
 
+The invoice enhancement migration is also additive. It adds the nullable
+`Invoice.patientPhoneSnapshot` field and reseeds the existing invoice sequence
+from the greatest legacy `INV-<number>` or numeric invoice number without
+changing historical values. New draft, telephone-consultation, and replacement
+invoices consume a short numeric serial at creation; issuing, voiding, or
+deleting an invoice does not reuse a consumed serial.
+
 ## Deployment order
 
 1. Take a pre-migration backup and verify it is readable. Rehearse the migration
@@ -78,6 +85,20 @@ A current backup containing all required migration records can be restored by
 the current application. If application rollback is required after new feature
 data exists, use a forward-compatible release; restoring an old application
 binary is not a safe rollback strategy.
+
+## Invoice serial and consultation phone compatibility
+
+Historical invoice numbers, including `INV-000001` values, remain unchanged
+and searchable. The migration only advances the sequence past the greatest
+recognized legacy number; it does not rewrite invoice rows. The new API uses
+six-digit numeric serials beginning with `00` for newly created invoices and preserves the same
+serial when a draft is issued.
+
+Telephone consultation phone values are optional. For a linked patient, the
+patient's current phone is snapshotted unless the caller supplies an override;
+for a manual patient, the supplied value is stored only on the invoice. The
+snapshot is used by invoice details, PDF output, and sharing fallback, and
+does not create or update a master patient record.
 
 ## Date-time API compatibility
 

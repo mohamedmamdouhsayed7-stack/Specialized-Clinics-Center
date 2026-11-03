@@ -546,6 +546,8 @@
       "existingPatient": "مريض مسجل",
       "manualPatient": "بيانات مريض يدوية",
       "patientName": "اسم المريض",
+      "patientPhone": "رقم هاتف التواصل (اختياري)",
+      "patientPhonePlaceholder": "مثال: 96569094016 أو 69094016",
       "existingService": "خدمة مسجلة",
       "manualService": "خدمة يدوية",
       "serviceDescription": "وصف الخدمة / الاستشارة",

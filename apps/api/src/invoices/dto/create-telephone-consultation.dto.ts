@@ -29,6 +29,11 @@ export class CreateTelephoneConsultationDto {
   @MaxLength(200)
   patientName?: string;
 
+  @IsOptional()
+  @IsString()
+  @MaxLength(50)
+  patientPhone?: string;
+
   @IsArray()
   @ArrayMinSize(1)
   @ArrayMaxSize(1)

@@ -147,11 +147,12 @@ describe('Invoices Module Tests (E2E)', () => {
       await request(app.getHttpServer()).post('/api/invoices/telephone-consultation').send({ patientId: testPatientId, items: [{ serviceId: testServiceAId }] }).expect(401);
       const created = await request(app.getHttpServer()).post('/api/invoices/telephone-consultation')
         .set('Authorization', `Bearer ${receptionistAccessToken}`)
-        .send({ patientId: testPatientId, items: [{ serviceId: testServiceAId }] }).expect(201);
+        .send({ patientId: testPatientId, patientPhone: '99912345', items: [{ serviceId: testServiceAId }] }).expect(201);
       expect(created.body.status).toBe('DRAFT');
       expect(Number(created.body.total)).toBe(30);
       expect(created.body.invoiceItems[0].quantity).toBe(1);
       expect(created.body.isTelephoneConsultation).toBe(true);
+      expect(created.body.patientPhoneSnapshot).toBe('99912345');
       expect(created.body.payments).toHaveLength(0);
       expect(created.body.visit.type).toBe('TELEPHONE_CONSULTATION');
       const consultationVisit = await prisma.visit.findUnique({ where: { id: created.body.visit.id } });
@@ -165,12 +166,49 @@ describe('Invoices Module Tests (E2E)', () => {
       expect(await prisma.payment.findFirst({ where: { invoiceId: created.body.id, method: 'KNET' } })).toBeTruthy();
       const stored = await prisma.invoice.findUnique({ where: { id: created.body.id } });
       expect(Number(stored?.paid.toString())).toBe(30);
+      expect(stored?.patientPhoneSnapshot).toBe('99912345');
       expect(await prisma.auditLog.findFirst({ where: { entityType: 'Visit', entityId: created.body.visit.id, action: 'CREATE' } })).toBeTruthy();
       const visitTypeReport = await request(app.getHttpServer()).get('/api/reports/visit-types')
         .set('Authorization', `Bearer ${adminAccessToken}`).expect(200);
       expect(visitTypeReport.body).toEqual(expect.arrayContaining([
         expect.objectContaining({ type: 'TELEPHONE_CONSULTATION', count: expect.any(Number) }),
       ]));
+    });
+
+    it('snapshots a telephone phone override without changing the master patient', async () => {
+      const created = await request(app.getHttpServer())
+        .post('/api/invoices/telephone-consultation')
+        .set('Authorization', `Bearer ${adminAccessToken}`)
+        .send({
+          patientId: testPatientId,
+          patientPhone: '55567890',
+          items: [{ serviceId: testServiceAId }],
+        })
+        .expect(201);
+
+      expect(created.body.patientPhoneSnapshot).toBe('55567890');
+      const patient = await prisma.patient.findUnique({
+        where: { id: testPatientId },
+        select: { phone: true },
+      });
+      expect(patient?.phone).toBe('99912345');
+    });
+
+    it('stores a manual telephone patient phone only on the invoice', async () => {
+      const manualName = `Manual Phone Patient ${Date.now()}`;
+      const created = await request(app.getHttpServer())
+        .post('/api/invoices/telephone-consultation')
+        .set('Authorization', `Bearer ${adminAccessToken}`)
+        .send({
+          patientName: manualName,
+          patientPhone: '55567890',
+          items: [{ serviceName: 'Manual phone consultation', unitPrice: 18.5 }],
+        })
+        .expect(201);
+
+      expect(created.body.patientId).toBeNull();
+      expect(created.body.patientPhoneSnapshot).toBe('55567890');
+      expect(await prisma.patient.findFirst({ where: { fullNameAr: manualName } })).toBeNull();
     });
 
     it.each<[string, { patientId?: boolean; patientName?: string }, { serviceId?: boolean; serviceName?: string; unitPrice?: number }]>([
@@ -214,7 +252,7 @@ describe('Invoices Module Tests (E2E)', () => {
       //   so Create Invoice MUST produce a DRAFT invoice with zero paid,
       //   no payments recorded, no INV- final number, and visit NOT marked
       //   COMPLETED. The explicit `Issue Invoice` action (DRAFT -> ISSUED)
-      //   is the only place where payment and finalization may happen.
+      //   is the only place where payment and visit finalization may happen.
       const createResponse = await request(app.getHttpServer())
         .post('/api/invoices')
         .set('Authorization', `Bearer ${adminAccessToken}`)
@@ -234,9 +272,9 @@ describe('Invoices Module Tests (E2E)', () => {
       expect(Number(createResponse.body.paid)).toBe(0);
       expect(Number(createResponse.body.remaining)).toBe(70);
       expect(createResponse.body.paymentStatus).toBe('UNPAID');
-      // Draft invoices get a temporary DRAFT-<timestamp>-<rand> number, not the
-      // final PostgreSQL-backed INV-XXXXXX sequence.
-      expect(createResponse.body.invoiceNumber).toMatch(/^DRAFT-/);
+      // Draft invoices receive a permanent short serial from the PostgreSQL
+      // sequence; issuance must preserve that number.
+      expect(createResponse.body.invoiceNumber).toMatch(/^\d{6}$/);
       expect(createResponse.body.invoiceItems).toHaveLength(2);
       // Create Invoice MUST NOT silently record a payment.
       expect(Array.isArray(createResponse.body.payments)).toBe(true);
@@ -257,7 +295,7 @@ describe('Invoices Module Tests (E2E)', () => {
 
       // === EXPLICIT ISSUE FLOW (the legitimate full-payment-at-service workflow) ===
       // Now the admin clicks "Issue Invoice" with KNET payment method — this is
-      // the INTENDED path. This MUST create a payment, assign the INV number,
+      // the INTENDED path. This MUST create a payment and preserve the serial,
       // and mark the visit as COMPLETED, matching the prior end-state that the
       // old buggy create() path reached prematurely.
       const issueResponse = await request(app.getHttpServer())
@@ -270,7 +308,7 @@ describe('Invoices Module Tests (E2E)', () => {
       expect(issueResponse.body.paymentStatus).toBe('PAID');
       expect(Number(issueResponse.body.paid)).toBe(70);
       expect(Number(issueResponse.body.remaining)).toBe(0);
-      expect(issueResponse.body.invoiceNumber).toMatch(/^INV-\d{6}$/);
+      expect(issueResponse.body.invoiceNumber).toBe(createResponse.body.invoiceNumber);
       expect(issueResponse.body.issuedAt).toBeTruthy();
       expect(issueResponse.body.issuedById).toBeTruthy();
       const issuedPayments = await prisma.payment.findMany({
@@ -484,7 +522,7 @@ describe('Invoices Module Tests (E2E)', () => {
       expect(issued.body.paymentStatus).toBe('PAID');
       expect(Number(issued.body.paid)).toBe(60);
       expect(Number(issued.body.remaining)).toBe(0);
-      expect(issued.body.invoiceNumber).toMatch(/^INV-\d{6}$/);
+      expect(issued.body.invoiceNumber).toBe(draft.body.invoiceNumber);
       const directPayments = await prisma.payment.findMany({
         where: { invoiceId: draft.body.id, status: 'RECORDED' },
       });
@@ -686,7 +724,7 @@ describe('Invoices Module Tests (E2E)', () => {
 
       expect(response.headers['content-disposition']).toContain('.pdf');
       expect(response.headers['content-disposition']).toContain('attachment; filename="Invoice - ');
-      expect(response.headers['content-disposition']).toContain("filename*=UTF-8''Invoice%20-%20%D8%B3%D8%A7%D8%B1%D8%A9%20%D8%A3%D8%AD%D9%85%D8%AF%20-%20INV-");
+      expect(response.headers['content-disposition']).toMatch(/filename\*=UTF-8''Invoice%20-%20%D8%B3%D8%A7%D8%B1%D8%A9%20%D8%A3%D8%AD%D9%85%D8%AF%20-%20\d{6}\.pdf/);
       expect(response.body.subarray(0, 4).toString()).toBe('%PDF');
     }, 30_000);
 
@@ -703,7 +741,7 @@ describe('Invoices Module Tests (E2E)', () => {
         .expect(200)
         .expect('Content-Type', /application\/pdf/);
 
-      expect(response.headers['content-disposition']).toContain('Invoice - Sara Ahmed - INV-');
+      expect(response.headers['content-disposition']).toMatch(/Invoice - Sara Ahmed - \d{6}\.pdf/);
       expect(response.body.subarray(0, 4).toString()).toBe('%PDF');
     }, 30_000);
 
@@ -1219,8 +1257,8 @@ describe('Invoices Module Tests (E2E)', () => {
       expect(response.body.status).toBe('DRAFT');
       expect(response.body.invoiceItems).toHaveLength(1);
       expect(response.body.additionalCharges).toHaveLength(1);
-      // Replacement starts as DRAFT with temporary number
-      expect(response.body.invoiceNumber).toMatch(/^DRAFT-/);
+      // Replacement receives its permanent short serial at creation.
+      expect(response.body.invoiceNumber).toMatch(/^\d{6}$/);
 
       // Verify original invoice is linked and voided
       const original = await prisma.invoice.findUnique({
@@ -1589,7 +1627,7 @@ describe('Invoices Module Tests (E2E)', () => {
 
       expect(issued.body.status).toBe('ISSUED');
       expect(issued.body.paymentStatus).toBe('PAID');
-      expect(issued.body.invoiceNumber).toMatch(/^INV-\d{6}$/);
+      expect(issued.body.invoiceNumber).toBe(replacement.body.invoiceNumber);
 
       // Verify no direct payment was recorded on the replacement
       const directPayments = await prisma.payment.findMany({
@@ -1688,7 +1726,7 @@ describe('Invoices Module Tests (E2E)', () => {
         .expect(400);
     });
 
-    it('should assign final invoice number at issuance of draft replacement', async () => {
+    it('should preserve the invoice number assigned when creating a replacement draft', async () => {
       const visit = await prisma.visit.create({
         data: { patientId: testPatientId, type: 'OTHER', createdById: adminUserId },
       });
@@ -1703,17 +1741,17 @@ describe('Invoices Module Tests (E2E)', () => {
         })
         .expect(201);
 
-      // Draft replacement should have temporary number
-      expect(draftInvoice.body.invoiceNumber).toMatch(/^DRAFT-/);
+      // Replacement drafts receive a permanent short serial at creation.
+      expect(draftInvoice.body.invoiceNumber).toMatch(/^\d{6}$/);
 
-      // After issuance, should have final number
+      // Issuance preserves the serial assigned at creation.
       const issuedInvoice = await request(app.getHttpServer())
         .patch(`/api/invoices/${draftInvoice.body.id}/status`)
         .set('Authorization', `Bearer ${adminAccessToken}`)
         .send({ status: 'ISSUED' })
         .expect(200);
 
-      expect(issuedInvoice.body.invoiceNumber).toMatch(/^INV-\d{6}$/);
+      expect(issuedInvoice.body.invoiceNumber).toBe(draftInvoice.body.invoiceNumber);
     });
 
     it('should reject repeated issuance of already issued invoice', async () => {
@@ -1812,8 +1850,8 @@ describe('Invoices Module Tests (E2E)', () => {
         .send({ status: 'ISSUED', paymentMethod: 'KNET' })
         .expect(200);
 
-      const num1 = parseInt(issued1.body.invoiceNumber.replace('INV-', ''), 10);
-      const num2 = parseInt(issued2.body.invoiceNumber.replace('INV-', ''), 10);
+      const num1 = parseInt(issued1.body.invoiceNumber, 10);
+      const num2 = parseInt(issued2.body.invoiceNumber, 10);
       expect(Math.abs(num1 - num2)).toBe(1);
     });
 
@@ -1857,7 +1895,7 @@ describe('Invoices Module Tests (E2E)', () => {
       responses.forEach((response) => {
         expect(response.status).toBe(200);
         expect(response.body.status).toBe('ISSUED');
-        expect(response.body.invoiceNumber).toMatch(/^INV-\d{6}$/);
+        expect(response.body.invoiceNumber).toMatch(/^\d{6}$/);
       });
 
       // All invoice numbers should be unique
@@ -1883,11 +1921,11 @@ describe('Invoices Module Tests (E2E)', () => {
         .send({ visitId: visit.id, items: [{ serviceId: testServiceAId, quantity: 1 }] })
         .expect(201);
 
-      expect(invoice.body.invoiceNumber).toMatch(/^DRAFT-/);
+      expect(invoice.body.invoiceNumber).toMatch(/^\d{6}$/);
       expect(invoice.body.status).toBe('DRAFT');
       expect(invoice.body.payments).toHaveLength(0);
 
-      // Issuing the draft allocates the final number and changes status atomically.
+      // Issuing the draft changes status without changing its serial.
       const issuedInvoice = await request(app.getHttpServer())
         .patch(`/api/invoices/${invoice.body.id}/status`)
         .set('Authorization', `Bearer ${adminAccessToken}`)
@@ -1896,12 +1934,11 @@ describe('Invoices Module Tests (E2E)', () => {
 
       // Verify both status and number changed together (atomic transaction)
       expect(issuedInvoice.body.status).toBe('ISSUED');
-      expect(issuedInvoice.body.invoiceNumber).toMatch(/^INV-\d{6}$/);
+      expect(issuedInvoice.body.invoiceNumber).toBe(invoice.body.invoiceNumber);
       expect(issuedInvoice.body.issuedAt).toBeTruthy();
       expect(issuedInvoice.body.issuedById).toBeTruthy();
 
-      // Verify the number is not the temporary draft number
-      expect(issuedInvoice.body.invoiceNumber).not.toBe(invoice.body.invoiceNumber);
+      // The serial is stable across the draft-to-issued transition.
     });
   });
 

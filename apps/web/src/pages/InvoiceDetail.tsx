@@ -366,7 +366,7 @@ export default function InvoiceDetail() {
   ) => {
     setShareMenuOpen(false);
     setMessageShareChannel(channel);
-    setMessageSharePhone(invoice?.patient?.phone || '');
+    setMessageSharePhone(invoice?.patient?.phone || invoice?.patientPhoneSnapshot || '');
     setMessageShareCountryCode('');
     setMessageShareMessage(buildShareMessage());
   };
@@ -516,7 +516,7 @@ export default function InvoiceDetail() {
   const sendWhatsAppMessage = () => {
     if (!invoice || shareActionPending) return;
 
-    const rawPhone = invoice.patient?.phone || '';
+    const rawPhone = invoice.patient?.phone || invoice.patientPhoneSnapshot || '';
 
     // Use the selected country code from the WhatsApp modal
     const normalizedPhone = rawPhone
@@ -918,6 +918,11 @@ export default function InvoiceDetail() {
                   to={preserveListState(`/patients/${invoice.patient.id}`, { pathname: `/invoices/${invoice.id}`, search: '' })}
                   className="text-gray-600 hover:text-[#111844] hover:underline"
                 >{invoice.patient.fullNameAr}</Link> : <span className="text-gray-600">{invoice.patientNameSnapshot}</span>}
+                {(invoice.patient?.phone || invoice.patientPhoneSnapshot) && (
+                  <div className="text-sm text-gray-600">
+                    {t('patients.phone')}: {invoice.patient?.phone || invoice.patientPhoneSnapshot}
+                  </div>
+                )}
 
                 {invoice.visit && (
                   <>

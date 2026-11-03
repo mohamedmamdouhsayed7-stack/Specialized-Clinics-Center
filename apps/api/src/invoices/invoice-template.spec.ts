@@ -12,6 +12,7 @@ const invoice: InvoicePdfData = {
   issuedAt: '2026-09-25T10:00:00.000Z',
   createdAt: '2026-09-25T10:00:00.000Z',
   patient: { fullNameAr: 'سارة أحمد', fullNameEn: 'Sara Ahmed', civilId: null },
+  patientPhoneSnapshot: '99912345',
   invoiceItems: [{ serviceNameSnapshot: 'Consultation', unitPriceSnapshot: 10, quantity: 1, lineTotal: 10 }],
   payments: [],
 };
@@ -69,6 +70,18 @@ describe('invoice print/PDF template', () => {
     const html = renderInvoiceHtml(invoice, 'en');
     expect(html.match(/class="invoice-copy"/g)).toHaveLength(1);
     expect(html).not.toContain('<div class="cut-line">');
+  });
+
+  it('renders a consultation phone snapshot when the patient relation is absent', () => {
+    const html = renderInvoiceHtml({
+      ...invoice,
+      patient: null,
+      patientNameSnapshot: 'Manual telephone patient',
+      patientPhoneSnapshot: '55567890',
+    }, 'en');
+
+    expect(html).toContain('55567890');
+    expect(html).not.toContain('undefined');
   });
 
   it.each([

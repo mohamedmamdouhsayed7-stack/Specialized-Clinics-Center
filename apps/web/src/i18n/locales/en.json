@@ -546,6 +546,8 @@
       "existingPatient": "Existing patient",
       "manualPatient": "Manual patient",
       "patientName": "Patient name",
+      "patientPhone": "Contact phone number (optional)",
+      "patientPhonePlaceholder": "e.g. 96569094016 or 69094016",
       "existingService": "Existing service",
       "manualService": "Manual service",
       "serviceDescription": "Service / consultation description",

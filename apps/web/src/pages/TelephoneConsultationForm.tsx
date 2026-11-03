@@ -16,6 +16,7 @@ export default function TelephoneConsultationForm() {
   const [patientSearch, setPatientSearch] = useState('');
   const [patientId, setPatientId] = useState('');
   const [patientName, setPatientName] = useState('');
+  const [patientPhone, setPatientPhone] = useState('');
   const [serviceMode, setServiceMode] = useState<'existing' | 'manual'>('existing');
   const [serviceId, setServiceId] = useState('');
   const [serviceName, setServiceName] = useState('');
@@ -29,6 +30,7 @@ export default function TelephoneConsultationForm() {
   const mutation = useMutation({
     mutationFn: () => invoicesService.createTelephoneConsultation({
       ...(patientMode === 'existing' ? { patientId } : { patientName: patientName.trim() }),
+      ...(patientPhone.trim() ? { patientPhone: patientPhone.trim() } : {}),
       items: [serviceMode === 'existing' ? { serviceId } : { serviceName: serviceName.trim(), unitPrice: Number(manualPrice) }],
     }),
     onSuccess: (invoice) => {
@@ -50,7 +52,7 @@ export default function TelephoneConsultationForm() {
       <p className="rounded bg-blue-50 p-3 text-sm text-blue-900">{t('telephoneConsultation.noAttendance')}</p>
       <div>
         <label className="block text-sm font-medium">{t('visits.patient')}</label>
-        <select value={patientMode} onChange={(event) => { setPatientMode(event.target.value as 'existing' | 'manual'); setPatientId(''); setPatientSearch(''); }} className="mt-1 w-full rounded border px-3 py-2">
+        <select value={patientMode} onChange={(event) => { setPatientMode(event.target.value as 'existing' | 'manual'); setPatientId(''); setPatientSearch(''); setPatientName(''); setPatientPhone(''); }} className="mt-1 w-full rounded border px-3 py-2">
           <option value="existing">{t('telephoneConsultation.existingPatient')}</option>
           <option value="manual">{t('telephoneConsultation.manualPatient')}</option>
         </select>
@@ -61,7 +63,7 @@ export default function TelephoneConsultationForm() {
           </div> : <>
             <input value={patientSearch} onChange={(event) => setPatientSearch(event.target.value)} className="mt-2 w-full rounded border px-3 py-2" placeholder={t('visits.patientSearchPlaceholder')} />
             <div className="mt-1 max-h-48 overflow-auto rounded border">
-              {patients.map((patient) => <button key={patient.id} type="button" onClick={() => { setPatientId(patient.id); setPatientSearch(patient.fullNameAr); }} className="block w-full border-b p-2 text-right hover:bg-gray-50">
+              {patients.map((patient) =>               <button key={patient.id} type="button" onClick={() => { setPatientId(patient.id); setPatientSearch(patient.fullNameAr); setPatientPhone(patient.phone || ''); }} className="block w-full border-b p-2 text-right hover:bg-gray-50">
                 {patient.fullNameAr}{patient.civilId ? ` · ${patient.civilId}` : ''}
               </button>)}
             </div>
@@ -69,6 +71,9 @@ export default function TelephoneConsultationForm() {
         </> : <label className="mt-2 block text-sm font-medium">{t('telephoneConsultation.patientName')}
           <input value={patientName} onChange={(event) => setPatientName(event.target.value)} maxLength={200} className="mt-1 w-full rounded border px-3 py-2" />
         </label>}
+        <label className="mt-2 block text-sm font-medium">{t('telephoneConsultation.patientPhone')}
+        <input type="tel" value={patientPhone} onChange={(event) => setPatientPhone(event.target.value)} maxLength={50} placeholder={t('telephoneConsultation.patientPhonePlaceholder')} className="mt-1 w-full rounded border px-3 py-2" />
+        </label>
       </div>
       <div>
         <label className="block text-sm font-medium">{t('invoices.service')}</label>
