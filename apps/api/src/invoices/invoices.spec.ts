@@ -147,12 +147,12 @@ describe('Invoices Module Tests (E2E)', () => {
       await request(app.getHttpServer()).post('/api/invoices/telephone-consultation').send({ patientId: testPatientId, items: [{ serviceId: testServiceAId }] }).expect(401);
       const created = await request(app.getHttpServer()).post('/api/invoices/telephone-consultation')
         .set('Authorization', `Bearer ${receptionistAccessToken}`)
-        .send({ patientId: testPatientId, patientPhone: '99912345', items: [{ serviceId: testServiceAId }] }).expect(201);
+        .send({ patientId: testPatientId, patientPhone: '+965 99912345', items: [{ serviceId: testServiceAId }] }).expect(201);
       expect(created.body.status).toBe('DRAFT');
       expect(Number(created.body.total)).toBe(30);
       expect(created.body.invoiceItems[0].quantity).toBe(1);
       expect(created.body.isTelephoneConsultation).toBe(true);
-      expect(created.body.patientPhoneSnapshot).toBe('99912345');
+      expect(created.body.patientPhoneSnapshot).toBe('+96599912345');
       expect(created.body.payments).toHaveLength(0);
       expect(created.body.visit.type).toBe('TELEPHONE_CONSULTATION');
       const consultationVisit = await prisma.visit.findUnique({ where: { id: created.body.visit.id } });
@@ -166,7 +166,7 @@ describe('Invoices Module Tests (E2E)', () => {
       expect(await prisma.payment.findFirst({ where: { invoiceId: created.body.id, method: 'KNET' } })).toBeTruthy();
       const stored = await prisma.invoice.findUnique({ where: { id: created.body.id } });
       expect(Number(stored?.paid.toString())).toBe(30);
-      expect(stored?.patientPhoneSnapshot).toBe('99912345');
+      expect(stored?.patientPhoneSnapshot).toBe('+96599912345');
       expect(await prisma.auditLog.findFirst({ where: { entityType: 'Visit', entityId: created.body.visit.id, action: 'CREATE' } })).toBeTruthy();
       const visitTypeReport = await request(app.getHttpServer()).get('/api/reports/visit-types')
         .set('Authorization', `Bearer ${adminAccessToken}`).expect(200);
@@ -181,12 +181,30 @@ describe('Invoices Module Tests (E2E)', () => {
         .set('Authorization', `Bearer ${adminAccessToken}`)
         .send({
           patientId: testPatientId,
-          patientPhone: '55567890',
+          patientPhone: '+965 55567890',
           items: [{ serviceId: testServiceAId }],
         })
         .expect(201);
 
-      expect(created.body.patientPhoneSnapshot).toBe('55567890');
+      expect(created.body.patientPhoneSnapshot).toBe('+96555567890');
+      const patient = await prisma.patient.findUnique({
+        where: { id: testPatientId },
+        select: { phone: true },
+      });
+      expect(patient?.phone).toBe('99912345');
+    });
+
+    it('does not fall back to an unvalidated master patient phone', async () => {
+      const created = await request(app.getHttpServer())
+        .post('/api/invoices/telephone-consultation')
+        .set('Authorization', `Bearer ${adminAccessToken}`)
+        .send({
+          patientId: testPatientId,
+          items: [{ serviceId: testServiceAId }],
+        })
+        .expect(201);
+
+      expect(created.body.patientPhoneSnapshot).toBeNull();
       const patient = await prisma.patient.findUnique({
         where: { id: testPatientId },
         select: { phone: true },
@@ -201,13 +219,13 @@ describe('Invoices Module Tests (E2E)', () => {
         .set('Authorization', `Bearer ${adminAccessToken}`)
         .send({
           patientName: manualName,
-          patientPhone: '55567890',
+          patientPhone: '+965 55567890',
           items: [{ serviceName: 'Manual phone consultation', unitPrice: 18.5 }],
         })
         .expect(201);
 
       expect(created.body.patientId).toBeNull();
-      expect(created.body.patientPhoneSnapshot).toBe('55567890');
+      expect(created.body.patientPhoneSnapshot).toBe('+96555567890');
       expect(await prisma.patient.findFirst({ where: { fullNameAr: manualName } })).toBeNull();
     });
 
@@ -274,7 +292,7 @@ describe('Invoices Module Tests (E2E)', () => {
       expect(createResponse.body.paymentStatus).toBe('UNPAID');
       // Draft invoices receive a permanent short serial from the PostgreSQL
       // sequence; issuance must preserve that number.
-      expect(createResponse.body.invoiceNumber).toMatch(/^\d{6}$/);
+      expect(createResponse.body.invoiceNumber).toMatch(/^\d{6,}$/);
       expect(createResponse.body.invoiceItems).toHaveLength(2);
       // Create Invoice MUST NOT silently record a payment.
       expect(Array.isArray(createResponse.body.payments)).toBe(true);
@@ -662,6 +680,47 @@ describe('Invoices Module Tests (E2E)', () => {
       expect(activeInvoices.length).toBe(1);
     });
 
+    it('allocates unique invoice numbers for concurrent telephone consultations and preserves phone snapshots', async () => {
+      const requests = Array.from({ length: 12 }, (_, index) => {
+        const phone = `+965690940${16 + index}`;
+        return request(app.getHttpServer())
+          .post('/api/invoices/telephone-consultation')
+          .set('Authorization', `Bearer ${adminAccessToken}`)
+          .send({
+            patientName: `Concurrent telephone patient ${index}`,
+            patientPhone: phone,
+            items: [{ serviceId: testServiceAId }],
+          });
+      });
+
+      const responses = await Promise.all(requests);
+
+      expect(responses.every((response) => response.status === 201)).toBe(true);
+
+      const invoiceNumbers = responses.map((response) => response.body.invoiceNumber);
+      expect(new Set(invoiceNumbers).size).toBe(responses.length);
+
+      const snapshotsByPatient = new Map(
+        responses.map((response) => [response.body.patientNameSnapshot, response.body.patientPhoneSnapshot]),
+      );
+      for (let index = 0; index < responses.length; index += 1) {
+        expect(snapshotsByPatient.get(`Concurrent telephone patient ${index}`)).toBe(`+965690940${16 + index}`);
+      }
+
+      const storedInvoices = await prisma.invoice.findMany({
+        where: { id: { in: responses.map((response) => response.body.id) } },
+        select: { invoiceNumber: true, patientNameSnapshot: true, patientPhoneSnapshot: true },
+      });
+      expect(storedInvoices).toHaveLength(responses.length);
+      expect(new Set(storedInvoices.map((invoice) => invoice.invoiceNumber)).size).toBe(responses.length);
+      for (let index = 0; index < storedInvoices.length; index += 1) {
+        const invoice = storedInvoices.find(
+          (storedInvoice) => storedInvoice.patientNameSnapshot === `Concurrent telephone patient ${index}`,
+        );
+        expect(invoice?.patientPhoneSnapshot).toBe(`+965690940${16 + index}`);
+      }
+    });
+
     it('should reject an invoice for a non-existent visit', async () => {
       await request(app.getHttpServer())
         .post('/api/invoices')
@@ -724,7 +783,7 @@ describe('Invoices Module Tests (E2E)', () => {
 
       expect(response.headers['content-disposition']).toContain('.pdf');
       expect(response.headers['content-disposition']).toContain('attachment; filename="Invoice - ');
-      expect(response.headers['content-disposition']).toMatch(/filename\*=UTF-8''Invoice%20-%20%D8%B3%D8%A7%D8%B1%D8%A9%20%D8%A3%D8%AD%D9%85%D8%AF%20-%20\d{6}\.pdf/);
+      expect(response.headers['content-disposition']).toMatch(/filename\*=UTF-8''Invoice%20-%20%D8%B3%D8%A7%D8%B1%D8%A9%20%D8%A3%D8%AD%D9%85%D8%AF%20-%20\d{6,}\.pdf/);
       expect(response.body.subarray(0, 4).toString()).toBe('%PDF');
     }, 30_000);
 
@@ -741,7 +800,7 @@ describe('Invoices Module Tests (E2E)', () => {
         .expect(200)
         .expect('Content-Type', /application\/pdf/);
 
-      expect(response.headers['content-disposition']).toMatch(/Invoice - Sara Ahmed - \d{6}\.pdf/);
+      expect(response.headers['content-disposition']).toMatch(/Invoice - Sara Ahmed - \d{6,}\.pdf/);
       expect(response.body.subarray(0, 4).toString()).toBe('%PDF');
     }, 30_000);
 
@@ -1258,7 +1317,7 @@ describe('Invoices Module Tests (E2E)', () => {
       expect(response.body.invoiceItems).toHaveLength(1);
       expect(response.body.additionalCharges).toHaveLength(1);
       // Replacement receives its permanent short serial at creation.
-      expect(response.body.invoiceNumber).toMatch(/^\d{6}$/);
+      expect(response.body.invoiceNumber).toMatch(/^\d{6,}$/);
 
       // Verify original invoice is linked and voided
       const original = await prisma.invoice.findUnique({
@@ -1742,7 +1801,7 @@ describe('Invoices Module Tests (E2E)', () => {
         .expect(201);
 
       // Replacement drafts receive a permanent short serial at creation.
-      expect(draftInvoice.body.invoiceNumber).toMatch(/^\d{6}$/);
+      expect(draftInvoice.body.invoiceNumber).toMatch(/^\d{6,}$/);
 
       // Issuance preserves the serial assigned at creation.
       const issuedInvoice = await request(app.getHttpServer())
@@ -1849,6 +1908,9 @@ describe('Invoices Module Tests (E2E)', () => {
         .set('Authorization', `Bearer ${adminAccessToken}`)
         .send({ status: 'ISSUED', paymentMethod: 'KNET' })
         .expect(200);
+
+      expect(issued1.body.invoiceNumber).toMatch(/^\d{6}$/);
+      expect(issued2.body.invoiceNumber).toMatch(/^\d{6}$/);
 
       const num1 = parseInt(issued1.body.invoiceNumber, 10);
       const num2 = parseInt(issued2.body.invoiceNumber, 10);

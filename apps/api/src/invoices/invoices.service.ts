@@ -4,6 +4,7 @@ import { AuditService } from '../audit/audit.service';
 import { InvoiceStatus, UserRole, Prisma, InvoicePaymentStatus, VisitType, VisitStatus } from '@prisma/client';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { CreateTelephoneConsultationDto } from './dto/create-telephone-consultation.dto';
+import { normalizeInternationalPhone } from '../common/validation/international-phone';
 import { UpdateInvoiceStatusDto } from './dto/update-invoice-status.dto';
 import { AddChargeDto } from './dto/add-charge.dto';
 import { CreateReplacementDto } from './dto/create-replacement.dto';
@@ -71,7 +72,7 @@ export class InvoicesService {
     // Use PostgreSQL sequence for true atomic invoice numbering
     // Must use transaction client to ensure atomicity with invoice creation
     const result = await tx.$queryRaw<Array<{ nextval: string }>>`
-      SELECT nextval('invoice_number_seq') as nextval
+      SELECT nextval('invoice_number_short_seq') as nextval
     `;
 
     const nextNumber = parseInt(result[0].nextval, 10);
@@ -83,7 +84,12 @@ export class InvoicesService {
     if (Boolean(dto.patientId) === Boolean(dto.patientName?.trim())) {
       throw new BadRequestException('Provide either an existing patient or a patient name');
     }
-    let patientPhoneSnapshot = dto.patientPhone?.trim() || null;
+    const patientPhoneSnapshot = dto.patientPhone
+      ? normalizeInternationalPhone(dto.patientPhone)
+      : null;
+    if (dto.patientPhone && !patientPhoneSnapshot) {
+      throw new BadRequestException('validation.phone.invalid');
+    }
 
     const item = dto.items[0];
     const manualServiceName = item.serviceName?.trim();
@@ -107,7 +113,6 @@ export class InvoicesService {
         if (!patient) throw new NotFoundException('Patient not found');
         if (patient.isArchived) throw new BadRequestException('Cannot create a telephone consultation for an archived patient');
         patientId = patient.id;
-        patientPhoneSnapshot ??= patient.phone?.trim() || null;
         const consultation = await tx.visit.create({
           data: { patientId: patient.id, type: VisitType.TELEPHONE_CONSULTATION, status: VisitStatus.COMPLETED, createdById: userId },
         });

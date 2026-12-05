@@ -84,6 +84,40 @@ describe('invoice print/PDF template', () => {
     expect(html).not.toContain('undefined');
   });
 
+  it('prefers the consultation phone snapshot over the current master phone', () => {
+    const html = renderInvoiceHtml({
+      ...invoice,
+      isTelephoneConsultation: true,
+      patient: { ...invoice.patient!, phone: '+96599999999' },
+      patientPhoneSnapshot: '+96555555555',
+    }, 'en');
+
+    expect(html).toContain('+96555555555');
+    expect(html).not.toContain('+96599999999');
+  });
+
+  it('does not fall back to the master phone when a telephone snapshot is missing', () => {
+    const html = renderInvoiceHtml({
+      ...invoice,
+      isTelephoneConsultation: true,
+      patientPhoneSnapshot: null,
+      patient: { ...invoice.patient!, phone: '+96555555555' },
+    }, 'en');
+
+    expect(html).not.toContain('+96555555555');
+    expect(html).toContain('&mdash;');
+  });
+
+  it('keeps the current patient phone for ordinary invoices', () => {
+    const html = renderInvoiceHtml({
+      ...invoice,
+      patientPhoneSnapshot: null,
+      patient: { ...invoice.patient!, phone: '+96555555555' },
+    }, 'en');
+
+    expect(html).toContain('+96555555555');
+  });
+
   it.each([
     ['en', 'Remaining', '58.00 KD'],
     ['ar', 'المتبقي', '58.00 KD'],

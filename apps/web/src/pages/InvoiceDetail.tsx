@@ -12,9 +12,12 @@ import { preserveListState } from '../utils/listState';
 import { createInvoiceDocumentTitle, invoicePatientDisplayName } from '../utils/invoiceFilename';
 import {
   buildWhatsAppUrl,
+  buildSmsUrl,
   canShareInvoiceFile,
+  getInvoiceWhatsAppPhone,
   isValidWhatsAppPhone,
   normalizeWhatsAppPhone,
+  selectInvoiceWhatsAppPhone,
 } from '../utils/invoiceSharing';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { useToast } from '../contexts/ToastContext';
@@ -67,6 +70,12 @@ export default function InvoiceDetail() {
   const isTelephoneConsultation = Boolean(
     invoice?.isTelephoneConsultation || invoice?.visit?.type === 'TELEPHONE_CONSULTATION',
   );
+
+  useEffect(() => {
+    setMessageSharePhone(invoice ? selectInvoiceWhatsAppPhone(invoice) : '');
+    setMessageShareChannel(null);
+    setWhatsappModalOpen(false);
+  }, [invoice?.id]);
 
   const deleteMutation = useMutation({
     mutationFn: () => invoicesService.deleteInvoicePermanently(id!),
@@ -366,7 +375,7 @@ export default function InvoiceDetail() {
   ) => {
     setShareMenuOpen(false);
     setMessageShareChannel(channel);
-    setMessageSharePhone(invoice?.patient?.phone || invoice?.patientPhoneSnapshot || '');
+    setMessageSharePhone(invoice ? selectInvoiceWhatsAppPhone(invoice) : '');
     setMessageShareCountryCode('');
     setMessageShareMessage(buildShareMessage());
   };
@@ -409,7 +418,6 @@ export default function InvoiceDetail() {
 
     setShareActionPending(true);
 
-    const encodedMessage = encodeURIComponent(message);
     const language = i18n.language.startsWith('ar')
       ? 'ar'
       : 'en';
@@ -486,7 +494,7 @@ export default function InvoiceDetail() {
           ),
         });
 
-        const url = `sms:${phone}?body=${encodedMessage}`;
+        const url = buildSmsUrl(phone, message);
 
         window.location.assign(url);
       } catch (error) {
@@ -516,18 +524,12 @@ export default function InvoiceDetail() {
   const sendWhatsAppMessage = () => {
     if (!invoice || shareActionPending) return;
 
-    const rawPhone = invoice.patient?.phone || invoice.patientPhoneSnapshot || '';
+    const normalizedPhone = getInvoiceWhatsAppPhone(
+      invoice,
+      whatsappCountryCode,
+    );
 
-    // Use the selected country code from the WhatsApp modal
-    const normalizedPhone = rawPhone
-      ? normalizeWhatsAppPhone(rawPhone, whatsappCountryCode)
-      : '';
-
-    const hasValidPhone =
-      !!rawPhone &&
-      isValidWhatsAppPhone(normalizedPhone);
-
-    if (!hasValidPhone) {
+    if (!normalizedPhone) {
       showToast({
         type: 'error',
         message: t('invoices.whatsappMissingPhone'),
@@ -545,6 +547,13 @@ export default function InvoiceDetail() {
         normalizedPhone,
         message
       );
+      if (!url) {
+        showToast({
+          type: 'error',
+          message: t('invoices.whatsappMissingPhone'),
+        });
+        return;
+      }
 
       showToast({
         type: 'info',
@@ -568,6 +577,14 @@ export default function InvoiceDetail() {
 
   const shareInvoicePdfOnWhatsApp = () => {
     if (!invoice || shareActionPending) return;
+
+    if (!getInvoiceWhatsAppPhone(invoice, whatsappCountryCode)) {
+      showToast({
+        type: 'error',
+        message: t('invoices.whatsappMissingPhone'),
+      });
+      return;
+    }
 
     setShareMenuOpen(false);
     setShareActionPending(true);
@@ -918,9 +935,13 @@ export default function InvoiceDetail() {
                   to={preserveListState(`/patients/${invoice.patient.id}`, { pathname: `/invoices/${invoice.id}`, search: '' })}
                   className="text-gray-600 hover:text-[#111844] hover:underline"
                 >{invoice.patient.fullNameAr}</Link> : <span className="text-gray-600">{invoice.patientNameSnapshot}</span>}
-                {(invoice.patient?.phone || invoice.patientPhoneSnapshot) && (
+                {(isTelephoneConsultation
+                  ? invoice.patientPhoneSnapshot
+                  : invoice.patient?.phone || invoice.patientPhoneSnapshot) && (
                   <div className="text-sm text-gray-600">
-                    {t('patients.phone')}: {invoice.patient?.phone || invoice.patientPhoneSnapshot}
+                    {t('patients.phone')}: {isTelephoneConsultation
+                      ? invoice.patientPhoneSnapshot
+                      : invoice.patient?.phone || invoice.patientPhoneSnapshot}
                   </div>
                 )}
 
@@ -996,6 +1017,14 @@ export default function InvoiceDetail() {
                   className="relative"
                   ref={shareMenuRef}
                 >
+                  {invoice &&
+                    isTelephoneConsultation &&
+                    !selectInvoiceWhatsAppPhone(invoice) && (
+                      <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
+                        {t('invoices.whatsappConsultationPhoneUnavailable')}
+                      </p>
+                    )}
+
                   <button
                     type="button"
                     onClick={() => {
@@ -1054,7 +1083,7 @@ export default function InvoiceDetail() {
                         type="button"
                         role="menuitem"
                         onClick={shareViaSms}
-                        disabled={shareActionPending}
+                        disabled={shareActionPending || !invoice}
                         className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-start font-medium transition hover:bg-[#F6F8FC] focus:bg-[#F6F8FC] focus:outline-none disabled:cursor-wait disabled:opacity-50 text-[#4B5694]"
                       >
                         <Smartphone size={16} />
@@ -1065,7 +1094,7 @@ export default function InvoiceDetail() {
                         type="button"
                         role="menuitem"
                         onClick={shareViaWebShare}
-                        disabled={shareActionPending}
+                        disabled={shareActionPending || !invoice}
                         className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-start font-medium transition hover:bg-[#F6F8FC] focus:bg-[#F6F8FC] focus:outline-none disabled:cursor-wait disabled:opacity-50 text-[#102F63]"
                       >
                         <Share2 size={16} />

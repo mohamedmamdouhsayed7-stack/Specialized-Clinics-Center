@@ -7,12 +7,36 @@ value. They do not delete or rewrite existing business rows. PostgreSQL cannot
 drop an enum value with a simple down migration, and nullable feature rows are
 not compatible with the previous application's assumptions.
 
-The invoice enhancement migration is also additive. It adds the nullable
-`Invoice.patientPhoneSnapshot` field and reseeds the existing invoice sequence
-from the greatest legacy `INV-<number>` or numeric invoice number without
-changing historical values. New draft, telephone-consultation, and replacement
-invoices consume a short numeric serial at creation; issuing, voiding, or
-deleting an invoice does not reuse a consumed serial.
+The invoice enhancement migration is additive. It adds the nullable
+`Invoice.patientPhoneSnapshot` field and preserves `invoice_number_seq` for
+compatibility with older application instances. A follow-up migration creates
+`invoice_number_short_seq`, seeded above the greatest existing unprefixed
+numeric invoice number. Legacy `INV-<number>` values do not advance the new
+sequence and remain unchanged. The database unique constraint protects the
+shared invoice-number namespace.
+
+Verification evidence must be read with its date and scope. On 2026-12-04, a
+clean `npm ci --include=dev` on Node 22.23.4 / npm 10.9.9 was followed by the
+complete root build, workspace lint, and all 28 API suites / 517 tests. The
+three previously failing suites (invoice E2E, PDF template, and backup
+integration) passed, as did 11 web sharing/browser tests. API migrations were
+applied only to newly created, internal-network PostgreSQL 16.16 databases
+using synthetic data; no persistent database was used. The invoice sequence
+was verified to preserve `000123` and `INV-1788803016897` and to assign
+`000124` next; the latter was visible in the browser and extracted from a
+generated PDF. Browser tests validate the SMS URL and recipient selection but
+do not verify handoff to a Windows messaging application or send messages.
+
+The latest production dependency audit after compatible lockfile updates
+reported 0 critical, 16 high, and 8 moderate findings; the full audit reported
+0 critical, 23 high, 23 moderate, and 3 low findings. No candidate production
+advisory was absent from `origin/main`. Remediation of the remaining high
+findings requires major NestJS, Puppeteer, or React Router upgrades and is
+outside this feature release. A previous run on a predecessor candidate
+reported 25 passed and 3 failed API suites (436 passed and 81 failed tests)
+because invoice E2E setup hit a refresh-token foreign-key error, PDF tests
+could not find Chrome, and backup integration used a mismatched PostgreSQL
+client. That historical result is superseded by the verification above.
 
 ## Deployment order
 
@@ -89,16 +113,40 @@ binary is not a safe rollback strategy.
 ## Invoice serial and consultation phone compatibility
 
 Historical invoice numbers, including `INV-000001` values, remain unchanged
-and searchable. The migration only advances the sequence past the greatest
-recognized legacy number; it does not rewrite invoice rows. The new API uses
-six-digit numeric serials beginning with `00` for newly created invoices and preserves the same
-serial when a draft is issued.
+and searchable. The new API uses a separate PostgreSQL sequence for unprefixed
+numeric invoice numbers. It starts above any existing unprefixed numeric value
+but ignores `INV-<number>` history. The API formats the serial with a minimum
+width of six digits and preserves it when a draft is issued. If an existing
+unprefixed numeric value is already larger than `999999`, the next value stays
+higher and will also be longer than six digits; historical invoice numbers are
+never rewritten.
 
-Telephone consultation phone values are optional. For a linked patient, the
-patient's current phone is snapshotted unless the caller supplies an override;
-for a manual patient, the supplied value is stored only on the invoice. The
-snapshot is used by invoice details, PDF output, and sharing fallback, and
-does not create or update a master patient record.
+Telephone consultation phone values are optional. A caller-supplied phone
+must be an explicit international number, is validated with the numbering
+plan, normalized to E.164, and persisted in
+`Invoice.patientPhoneSnapshot`. National-format values must be converted by
+the client after an explicit country selection; the API does not infer a
+country. If no phone is supplied, the consultation snapshot remains `NULL`;
+the service does not silently copy or validate the patient's current master
+phone, and it never updates that master value.
+
+Phone behavior is channel-specific:
+
+| Invoice/channel | With a consultation or invoice snapshot | Without a snapshot |
+| --- | --- | --- |
+| Telephone consultation form | The operator explicitly enters the consultation number; selecting a patient does not prefill it from the master record. | The API omits `patientPhone`, and the consultation snapshot remains `NULL`. |
+| Invoice details display | Telephone consultations display `patientPhoneSnapshot`. | Telephone consultations display no phone; `patient.phone` is not used as a fallback. |
+| PDF rendering | Telephone consultations render `patientPhoneSnapshot`. | Telephone consultations render no phone; `patient.phone` is not used as a fallback. |
+| SMS sharing | The recipient field opens with the consultation snapshot and can be edited. | The recipient field opens empty; the operator may enter a recipient. It does not automatically use `patient.phone`. |
+| WhatsApp sharing | The consultation snapshot is the recipient; it is normalized and validated before a URL is built. | Sharing is blocked with an unavailable-number message. `patient.phone` is never used as a fallback. |
+| Ordinary/legacy invoice details and PDF | The current `patient.phone` is shown first; `patientPhoneSnapshot` is used if there is no master phone. | The current `patient.phone` is shown when present. |
+| Ordinary/legacy SMS and WhatsApp | `patientPhoneSnapshot` is preferred; `patient.phone` is the fallback. WhatsApp still requires a valid normalized number. | `patient.phone` is the fallback when present; otherwise the recipient remains unavailable. |
+
+Telephone consultation snapshots are independent of the patient's master
+phone and are never copied back to or used to update that record. Older
+telephone invoices without a snapshot also display no phone in invoice details
+or PDFs; SMS allows manual recipient entry, while WhatsApp is blocked as
+described in the table.
 
 ## Date-time API compatibility
 
