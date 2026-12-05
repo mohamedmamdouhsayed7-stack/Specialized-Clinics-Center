@@ -197,6 +197,7 @@ model Invoice {
   visitId             String?             @db.Uuid
   patientId           String?             @db.Uuid
   patientNameSnapshot String?
+  patientPhoneSnapshot String?
   isTelephoneConsultation Boolean         @default(false)
   status              InvoiceStatus       @default(DRAFT)
   subtotal            Decimal             @default(0) @db.Decimal(10, 2)

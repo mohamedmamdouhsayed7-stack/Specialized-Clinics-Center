@@ -134,6 +134,7 @@ export default function SendAppointmentMessageDialog({ open, onClose }: SendAppo
         setSending(true);
         try {
             const url = buildWhatsAppUrl(normalizedPhone, message.trim());
+            if (!url) return;
             showToast({ type: 'info', message: t('appointmentMessages.opening') });
             window.location.assign(url);
         } finally {

@@ -4,6 +4,7 @@ import { AuditService } from '../audit/audit.service';
 import { InvoiceStatus, UserRole, Prisma, InvoicePaymentStatus, VisitType, VisitStatus } from '@prisma/client';
 import { CreateInvoiceDto } from './dto/create-invoice.dto';
 import { CreateTelephoneConsultationDto } from './dto/create-telephone-consultation.dto';
+import { normalizeInternationalPhone } from '../common/validation/international-phone';
 import { UpdateInvoiceStatusDto } from './dto/update-invoice-status.dto';
 import { AddChargeDto } from './dto/add-charge.dto';
 import { CreateReplacementDto } from './dto/create-replacement.dto';
@@ -71,17 +72,23 @@ export class InvoicesService {
     // Use PostgreSQL sequence for true atomic invoice numbering
     // Must use transaction client to ensure atomicity with invoice creation
     const result = await tx.$queryRaw<Array<{ nextval: string }>>`
-      SELECT nextval('invoice_number_seq') as nextval
+      SELECT nextval('invoice_number_short_seq') as nextval
     `;
 
     const nextNumber = parseInt(result[0].nextval, 10);
-    return `INV-${String(nextNumber).padStart(6, '0')}`;
+    return String(nextNumber).padStart(6, '0');
   }
 
   async createTelephoneConsultation(dto: CreateTelephoneConsultationDto, userId: string, ipAddress?: string, userAgent?: string) {
     if (dto.items.length !== 1) throw new BadRequestException('A telephone consultation must contain exactly one charge');
     if (Boolean(dto.patientId) === Boolean(dto.patientName?.trim())) {
       throw new BadRequestException('Provide either an existing patient or a patient name');
+    }
+    const patientPhoneSnapshot = dto.patientPhone
+      ? normalizeInternationalPhone(dto.patientPhone)
+      : null;
+    if (dto.patientPhone && !patientPhoneSnapshot) {
+      throw new BadRequestException('validation.phone.invalid');
     }
 
     const item = dto.items[0];
@@ -143,10 +150,11 @@ export class InvoicesService {
       const total = subtotal.add(additionalChargesData.reduce((sum, charge) => sum.add(charge.calculatedAmount), new Decimal(0))).toDecimalPlaces(2);
       const invoice = await tx.invoice.create({
         data: {
-          invoiceNumber: `DRAFT-${Date.now()}-${Math.random().toString(36).substring(2, 8)}`,
+          invoiceNumber: await this.generateInvoiceNumber(tx),
           visitId,
           patientId,
           patientNameSnapshot,
+          patientPhoneSnapshot,
           isTelephoneConsultation: true,
           status: 'DRAFT',
           subtotal,
@@ -314,19 +322,11 @@ export class InvoicesService {
 
       const total = subtotal.add(totalCharges).toDecimalPlaces(2);
 
-      // Draft invoices use a temporary number until they are explicitly issued.
-      // The PostgreSQL-backed invoice sequence (INV-XXXXXX) is only consumed by
-      // the DRAFT -> ISSUED transition, so cancelled drafts do not burn final
-      // invoice numbers and remain invisible to financial numbering.
-      const draftInvoiceNumber = `DRAFT-${Date.now()}-${Math.random()
-        .toString(36)
-        .substring(2, 8)}`;
-
-      // Draft invoice: NO payment recorded, NO visit status change,
-      // NO final invoice number, no `Paid in Full` marker.
+      // Draft invoices receive their permanent short serial immediately.
+      // Allocation is sequence-backed and occurs inside this transaction.
       const invoice = await tx.invoice.create({
         data: {
-          invoiceNumber: draftInvoiceNumber,
+          invoiceNumber: await this.generateInvoiceNumber(tx),
           visitId: visit.id,
           patientId: visit.patientId,
           status: 'DRAFT',
@@ -653,10 +653,6 @@ export class InvoicesService {
           }
         }
 
-        // Validate payment method BEFORE consuming a final invoice number.
-        // This prevents the invoice number sequence from advancing when
-        // issuance fails because payment method is missing or invalid.
-        data.invoiceNumber = await this.generateInvoiceNumber(tx);
       }
 
       const updated = await tx.invoice.update({
@@ -1043,11 +1039,6 @@ export class InvoicesService {
         }
       }
 
-      // Replacement invoices start as DRAFT with temporary number
-      const replacementInvoiceNumber = `DRAFT-${Date.now()}-${Math.random()
-        .toString(36)
-        .substring(2, 8)}`;
-
       // Create payment allocations for the replacement invoice
       const allocationData = validAllocations.map(allocation => ({
         paymentId: allocation.paymentId,
@@ -1066,10 +1057,11 @@ export class InvoicesService {
       // Create replacement invoice
       const replacementInvoice = await tx.invoice.create({
         data: {
-          invoiceNumber: replacementInvoiceNumber,
+          invoiceNumber: await this.generateInvoiceNumber(tx),
           visitId: visit?.id ?? null,
           patientId: visit?.patientId ?? originalInvoice.patientId,
           patientNameSnapshot: originalInvoice.patientNameSnapshot,
+          patientPhoneSnapshot: originalInvoice.patientPhoneSnapshot,
           isTelephoneConsultation: originalInvoice.isTelephoneConsultation,
           status: 'DRAFT',
           subtotal,

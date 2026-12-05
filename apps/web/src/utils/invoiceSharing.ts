@@ -1,3 +1,5 @@
+import { parsePhoneNumberFromString } from 'libphonenumber-js';
+
 function normalizeDigits(value: string): string {
   return value.replace(/[٠-٩]/g, (digit) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(digit))).replace(/\D/g, '');
 }
@@ -77,7 +79,49 @@ Expected normalization behavior (manual validation):
 */
 
 export function isValidWhatsAppPhone(value: string): boolean {
-  return /^\d{8,15}$/.test(value);
+  if (!/^\d{8,15}$/.test(value)) return false;
+  return parsePhoneNumberFromString(`+${value}`)?.isValid() ?? false;
+}
+
+export interface InvoiceWhatsAppRecipient {
+  isTelephoneConsultation?: boolean;
+  patientPhoneSnapshot?: string | null;
+  patient?: {
+    phone?: string | null;
+  } | null;
+  visit?: {
+    type?: string | null;
+  } | null;
+}
+
+export function selectInvoiceWhatsAppPhone(
+  invoice: InvoiceWhatsAppRecipient,
+): string {
+  const isTelephoneConsultation = Boolean(
+    invoice.isTelephoneConsultation ||
+    invoice.visit?.type === 'TELEPHONE_CONSULTATION',
+  );
+
+  if (isTelephoneConsultation) {
+    return invoice.patientPhoneSnapshot?.trim() || '';
+  }
+
+  return (
+    invoice.patientPhoneSnapshot?.trim() ||
+    invoice.patient?.phone?.trim() ||
+    ''
+  );
+}
+
+export function getInvoiceWhatsAppPhone(
+  invoice: InvoiceWhatsAppRecipient,
+  countryCode = '',
+): string | null {
+  const selectedPhone = selectInvoiceWhatsAppPhone(invoice);
+  if (!selectedPhone) return null;
+
+  const normalizedPhone = normalizeWhatsAppPhone(selectedPhone, countryCode);
+  return isValidWhatsAppPhone(normalizedPhone) ? normalizedPhone : null;
 }
 
 export function canShareInvoiceFile(file: globalThis.File): boolean {
@@ -90,6 +134,12 @@ export function canShareInvoiceFile(file: globalThis.File): boolean {
     && shareNavigator.canShare({ files: [file] });
 }
 
-export function buildWhatsAppUrl(phone: string, message: string): string {
+export function buildWhatsAppUrl(phone: string, message: string): string | null {
+  if (!isValidWhatsAppPhone(phone)) return null;
+
   return `https://wa.me/${phone}?text=${encodeURIComponent(message)}`;
+}
+
+export function buildSmsUrl(phone: string, message: string): string {
+  return `sms:${phone}?body=${encodeURIComponent(message)}`;
 }

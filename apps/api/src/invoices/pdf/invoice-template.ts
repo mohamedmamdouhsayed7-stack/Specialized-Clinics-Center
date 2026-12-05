@@ -18,6 +18,7 @@ export interface InvoicePdfData {
   createdAt: string | Date;
   replacedByInvoiceId?: string | null;
   patientNameSnapshot?: string | null;
+  patientPhoneSnapshot?: string | null;
   isTelephoneConsultation?: boolean;
   patient?: {
     fullNameAr: string;
@@ -159,6 +160,9 @@ function renderInvoiceCopy(
   const isTelephoneConsultation = Boolean(
     invoice.isTelephoneConsultation || invoice.visit?.type === 'TELEPHONE_CONSULTATION',
   );
+  const displayPhone = isTelephoneConsultation
+    ? invoice.patientPhoneSnapshot
+    : invoice.patient?.phone || invoice.patientPhoneSnapshot;
 
   const itemsRows = invoice.invoiceItems
     .map(
@@ -272,7 +276,7 @@ function renderInvoiceCopy(
         <span class="p-icon">${icon('phone', 11)}</span>
         <span class="p-label">${labels.mobile}:</span>
         <span class="p-value">
-          ${invoice.patient?.phone ? escapeHtml(invoice.patient.phone) : '&mdash;'}
+          ${displayPhone ? escapeHtml(displayPhone) : '&mdash;'}
         </span>
       </div>
     </div>

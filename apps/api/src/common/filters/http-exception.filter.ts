@@ -28,13 +28,15 @@ export class HttpExceptionFilter implements ExceptionFilter {
       error = exception.name;
       const res = exception.getResponse();
       if (typeof res === 'string') {
-        message = res;
+        message = this.localizeValidationMessage(res, request.headers['accept-language']);
       } else if (res && typeof res === 'object') {
         const resObj = res as Record<string, unknown>;
         if (Array.isArray(resObj.message)) {
-          message = resObj.message.join(', ');
+          message = resObj.message
+            .map((item) => this.localizeValidationMessage(String(item), request.headers['accept-language']))
+            .join(', ');
         } else if (typeof resObj.message === 'string') {
-          message = resObj.message;
+          message = this.localizeValidationMessage(resObj.message, request.headers['accept-language']);
         } else {
           message = exception.message;
         }
@@ -55,5 +57,17 @@ export class HttpExceptionFilter implements ExceptionFilter {
       timestamp: new Date().toISOString(),
       path: request.url,
     });
+  }
+
+  private localizeValidationMessage(message: string, acceptLanguage?: string | string[]): string {
+    if (message !== 'validation.phone.invalid') return message;
+    const languageValues = Array.isArray(acceptLanguage) ? acceptLanguage : [acceptLanguage || ''];
+    const language = languageValues
+      .flatMap((value) => value.split(','))
+      .map((value) => value.trim().toLowerCase())
+      .find(Boolean);
+    return language?.startsWith('ar')
+      ? 'تنسيق رقم الهاتف غير صالح'
+      : 'Invalid phone number format';
   }
 }
