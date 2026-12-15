@@ -7,6 +7,9 @@ import { AppointmentStatus, UserRole, VisitStatus } from '@prisma/client';
 
 function transactionClient() {
   const client = {
+    $queryRaw: jest.fn().mockResolvedValue([{ id: 'invoice-id' }]),
+    $executeRaw: jest.fn().mockResolvedValue(0),
+    $executeRawUnsafe: jest.fn().mockResolvedValue(0),
     patient: { findUnique: jest.fn(), delete: jest.fn() },
     appointment: { findUnique: jest.fn(), delete: jest.fn(), deleteMany: jest.fn() },
     visit: { findUnique: jest.fn(), findFirst: jest.fn().mockResolvedValue(null), delete: jest.fn(), deleteMany: jest.fn() },
