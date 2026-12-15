@@ -30,6 +30,7 @@ export interface Invoice {
   visitId: string | null;
   patientId: string | null;
   patientNameSnapshot?: string | null;
+  patientPhoneSnapshot?: string | null;
   isTelephoneConsultation?: boolean;
   status: 'DRAFT' | 'ISSUED' | 'VOID';
   subtotal: string;
@@ -81,6 +82,7 @@ export interface CreateInvoiceDto {
 export interface CreateTelephoneConsultationDto {
   patientId?: string;
   patientName?: string;
+  patientPhone?: string;
   items: { serviceId?: string; serviceName?: string; unitPrice?: number }[];
 }
 

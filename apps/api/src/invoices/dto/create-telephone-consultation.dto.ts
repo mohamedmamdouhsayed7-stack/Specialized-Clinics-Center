@@ -1,5 +1,6 @@
 import { IsUUID, IsArray, ArrayMinSize, ArrayMaxSize, ValidateNested, IsString, IsOptional, IsNumber, Min, Max, MaxLength } from 'class-validator';
-import { Type } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
+import { IsInternationalPhoneNumber } from '../../common/validation/is-international-phone-number.decorator';
 import { CreateInvoiceChargeDto } from './create-invoice-charge.dto';
 
 class TelephoneConsultationItemDto {
@@ -28,6 +29,13 @@ export class CreateTelephoneConsultationDto {
   @IsString()
   @MaxLength(200)
   patientName?: string;
+
+  @IsOptional()
+  @IsString()
+  @IsInternationalPhoneNumber()
+  @MaxLength(50)
+  @Transform(({ value }) => typeof value === 'string' ? value.trim() || undefined : value)
+  patientPhone?: string;
 
   @IsArray()
   @ArrayMinSize(1)

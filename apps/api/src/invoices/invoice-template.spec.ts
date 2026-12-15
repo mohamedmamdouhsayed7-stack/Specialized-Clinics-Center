@@ -12,6 +12,7 @@ const invoice: InvoicePdfData = {
   issuedAt: '2026-09-25T10:00:00.000Z',
   createdAt: '2026-09-25T10:00:00.000Z',
   patient: { fullNameAr: 'سارة أحمد', fullNameEn: 'Sara Ahmed', civilId: null },
+  patientPhoneSnapshot: '99912345',
   invoiceItems: [{ serviceNameSnapshot: 'Consultation', unitPriceSnapshot: 10, quantity: 1, lineTotal: 10 }],
   payments: [],
 };
@@ -69,6 +70,52 @@ describe('invoice print/PDF template', () => {
     const html = renderInvoiceHtml(invoice, 'en');
     expect(html.match(/class="invoice-copy"/g)).toHaveLength(1);
     expect(html).not.toContain('<div class="cut-line">');
+  });
+
+  it('renders a consultation phone snapshot when the patient relation is absent', () => {
+    const html = renderInvoiceHtml({
+      ...invoice,
+      patient: null,
+      patientNameSnapshot: 'Manual telephone patient',
+      patientPhoneSnapshot: '55567890',
+    }, 'en');
+
+    expect(html).toContain('55567890');
+    expect(html).not.toContain('undefined');
+  });
+
+  it('prefers the consultation phone snapshot over the current master phone', () => {
+    const html = renderInvoiceHtml({
+      ...invoice,
+      isTelephoneConsultation: true,
+      patient: { ...invoice.patient!, phone: '+96599999999' },
+      patientPhoneSnapshot: '+96555555555',
+    }, 'en');
+
+    expect(html).toContain('+96555555555');
+    expect(html).not.toContain('+96599999999');
+  });
+
+  it('does not fall back to the master phone when a telephone snapshot is missing', () => {
+    const html = renderInvoiceHtml({
+      ...invoice,
+      isTelephoneConsultation: true,
+      patientPhoneSnapshot: null,
+      patient: { ...invoice.patient!, phone: '+96555555555' },
+    }, 'en');
+
+    expect(html).not.toContain('+96555555555');
+    expect(html).toContain('&mdash;');
+  });
+
+  it('keeps the current patient phone for ordinary invoices', () => {
+    const html = renderInvoiceHtml({
+      ...invoice,
+      patientPhoneSnapshot: null,
+      patient: { ...invoice.patient!, phone: '+96555555555' },
+    }, 'en');
+
+    expect(html).toContain('+96555555555');
   });
 
   it.each([
