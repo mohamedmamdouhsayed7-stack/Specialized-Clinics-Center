@@ -214,8 +214,10 @@ describe('invoice print/PDF template', () => {
         if (request.url().startsWith('data:') || request.url() === 'about:blank') void request.continue();
         else void request.abort();
       });
-      await page.setContent(renderInvoiceHtml(invoice, 'en'), { waitUntil: 'domcontentloaded' });
+      await page.setContent(renderInvoiceHtml({ ...invoice, invoiceNumber: '0000236' }, 'en'), { waitUntil: 'domcontentloaded' });
       await page.emulateMediaType('print');
+      expect(await page.evaluate(() => document.querySelector('.invoice-copy')?.textContent))
+        .toContain('Invoice No.: 0000236');
 
       const layout = await page.evaluate(() => {
         const sheet = document.querySelector('.sheet')!.getBoundingClientRect();

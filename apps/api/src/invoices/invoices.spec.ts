@@ -292,7 +292,7 @@ describe('Invoices Module Tests (E2E)', () => {
       expect(createResponse.body.paymentStatus).toBe('UNPAID');
       // Draft invoices receive a permanent short serial from the PostgreSQL
       // sequence; issuance must preserve that number.
-      expect(createResponse.body.invoiceNumber).toMatch(/^\d{6,}$/);
+      expect(createResponse.body.invoiceNumber).toMatch(/^\d{7,}$/);
       expect(createResponse.body.invoiceItems).toHaveLength(2);
       // Create Invoice MUST NOT silently record a payment.
       expect(Array.isArray(createResponse.body.payments)).toBe(true);
@@ -783,7 +783,7 @@ describe('Invoices Module Tests (E2E)', () => {
 
       expect(response.headers['content-disposition']).toContain('.pdf');
       expect(response.headers['content-disposition']).toContain('attachment; filename="Invoice - ');
-      expect(response.headers['content-disposition']).toMatch(/filename\*=UTF-8''Invoice%20-%20%D8%B3%D8%A7%D8%B1%D8%A9%20%D8%A3%D8%AD%D9%85%D8%AF%20-%20\d{6,}\.pdf/);
+      expect(response.headers['content-disposition']).toMatch(/filename\*=UTF-8''Invoice%20-%20%D8%B3%D8%A7%D8%B1%D8%A9%20%D8%A3%D8%AD%D9%85%D8%AF%20-%20\d{7,}\.pdf/);
       expect(response.body.subarray(0, 4).toString()).toBe('%PDF');
     }, 30_000);
 
@@ -800,7 +800,7 @@ describe('Invoices Module Tests (E2E)', () => {
         .expect(200)
         .expect('Content-Type', /application\/pdf/);
 
-      expect(response.headers['content-disposition']).toMatch(/Invoice - Sara Ahmed - \d{6,}\.pdf/);
+      expect(response.headers['content-disposition']).toMatch(/Invoice - Sara Ahmed - \d{7,}\.pdf/);
       expect(response.body.subarray(0, 4).toString()).toBe('%PDF');
     }, 30_000);
 
@@ -1317,7 +1317,7 @@ describe('Invoices Module Tests (E2E)', () => {
       expect(response.body.invoiceItems).toHaveLength(1);
       expect(response.body.additionalCharges).toHaveLength(1);
       // Replacement receives its permanent short serial at creation.
-      expect(response.body.invoiceNumber).toMatch(/^\d{6,}$/);
+      expect(response.body.invoiceNumber).toMatch(/^\d{7,}$/);
 
       // Verify original invoice is linked and voided
       const original = await prisma.invoice.findUnique({
@@ -1801,7 +1801,7 @@ describe('Invoices Module Tests (E2E)', () => {
         .expect(201);
 
       // Replacement drafts receive a permanent short serial at creation.
-      expect(draftInvoice.body.invoiceNumber).toMatch(/^\d{6,}$/);
+      expect(draftInvoice.body.invoiceNumber).toMatch(/^\d{7,}$/);
 
       // Issuance preserves the serial assigned at creation.
       const issuedInvoice = await request(app.getHttpServer())
@@ -1909,8 +1909,8 @@ describe('Invoices Module Tests (E2E)', () => {
         .send({ status: 'ISSUED', paymentMethod: 'KNET' })
         .expect(200);
 
-      expect(issued1.body.invoiceNumber).toMatch(/^\d{6}$/);
-      expect(issued2.body.invoiceNumber).toMatch(/^\d{6}$/);
+      expect(issued1.body.invoiceNumber).toMatch(/^\d{7,}$/);
+      expect(issued2.body.invoiceNumber).toMatch(/^\d{7,}$/);
 
       const num1 = parseInt(issued1.body.invoiceNumber, 10);
       const num2 = parseInt(issued2.body.invoiceNumber, 10);
@@ -1957,7 +1957,7 @@ describe('Invoices Module Tests (E2E)', () => {
       responses.forEach((response) => {
         expect(response.status).toBe(200);
         expect(response.body.status).toBe('ISSUED');
-        expect(response.body.invoiceNumber).toMatch(/^\d{6}$/);
+        expect(response.body.invoiceNumber).toMatch(/^\d{7,}$/);
       });
 
       // All invoice numbers should be unique
@@ -1983,7 +1983,7 @@ describe('Invoices Module Tests (E2E)', () => {
         .send({ visitId: visit.id, items: [{ serviceId: testServiceAId, quantity: 1 }] })
         .expect(201);
 
-      expect(invoice.body.invoiceNumber).toMatch(/^\d{6}$/);
+      expect(invoice.body.invoiceNumber).toMatch(/^\d{7,}$/);
       expect(invoice.body.status).toBe('DRAFT');
       expect(invoice.body.payments).toHaveLength(0);
 

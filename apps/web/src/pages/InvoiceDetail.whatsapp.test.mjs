@@ -66,7 +66,7 @@ test('InvoiceDetail resets WhatsApp recipient state when invoice changes', async
   const invoices = {
     A: createInvoice({
       id: 'A',
-      invoiceNumber: 'TC-A',
+      invoiceNumber: '0000236',
       isTelephoneConsultation: true,
       patientPhoneSnapshot: '+96569094016',
       patientPhone: '+96555555555',
@@ -201,6 +201,7 @@ test('InvoiceDetail resets WhatsApp recipient state when invoice changes', async
   await openWhatsAppFlow();
   await waitForWhatsAppCount(1);
   assert.equal(new globalThis.URL(whatsappUrls[0]).pathname, '/96569094016');
+  assert.ok(new globalThis.URL(whatsappUrls[0]).searchParams.get('text')?.includes('0000236'));
 
   const navigateWithinInvoiceDetail = async (invoiceId) => {
     const invoiceResponse = page.waitForResponse((response) => (
@@ -236,7 +237,7 @@ test('SMS recipient dialog handles consultation snapshots, manual numbers, and o
   const invoices = {
     A: createInvoice({
       id: 'A',
-      invoiceNumber: 'TC-SMS-SNAPSHOT',
+      invoiceNumber: '0000236',
       isTelephoneConsultation: true,
       patientPhoneSnapshot: '+96569094017',
       patientPhone: '+96555555551',
@@ -257,6 +258,17 @@ test('SMS recipient dialog handles consultation snapshots, manual numbers, and o
   const server = await createServer({
     root: webRoot,
     configFile: resolve(webRoot, 'vite.config.ts'),
+    plugins: [{
+      name: 'capture-sms-handoff',
+      enforce: 'pre',
+      transform(code, id) {
+        if (!id.replaceAll('\\', '/').split('?')[0].endsWith('/src/pages/InvoiceDetail.tsx')) return;
+        const handoff = 'const url = buildSmsUrl(phone, message);';
+        const original = `${handoff}\n\n        window.location.assign(url);`;
+        assert.ok(code.includes(original), 'SMS handoff must be intercepted before running this test');
+        return code.replace(original, `${handoff}\n        void globalThis.captureSmsHandoff(url);`);
+      },
+    }],
     logLevel: 'error',
     server: { host: '127.0.0.1', port: 0 },
   });
@@ -277,13 +289,9 @@ test('SMS recipient dialog handles consultation snapshots, manual numbers, and o
   const smsUrls = [];
   const createInvoicePage = async (invoiceId) => {
     const invoicePage = await browser.newPage();
-    const cdp = await invoicePage.createCDPSession();
-    await cdp.send('Page.enable');
-    cdp.on('Page.frameRequestedNavigation', ({ url }) => {
-      if (url.startsWith('sms:')) {
-        smsUrls.push(url);
-        void cdp.send('Page.stopLoading').catch(() => undefined);
-      }
+    await invoicePage.exposeFunction('captureSmsHandoff', (url) => smsUrls.push(url));
+    await invoicePage.evaluateOnNewDocument(() => {
+      Object.defineProperty(globalThis.navigator, 'share', { value: undefined });
     });
     invoicePage.on('dialog', (dialog) => {
       if (dialog.type() === 'beforeunload') void dialog.dismiss();
@@ -369,7 +377,9 @@ test('SMS recipient dialog handles consultation snapshots, manual numbers, and o
 
   await openSmsDialog();
   assert.equal(await page.$eval('[role="dialog"] input[type="tel"]', (input) => input.value), '+96569094017');
-  assert.equal((await sendSms('/api/invoices/A/pdf/share')).pathname, '96569094017');
+  const snapshotSms = await sendSms('/api/invoices/A/pdf/share');
+  assert.equal(snapshotSms.pathname, '96569094017');
+  assert.ok(snapshotSms.searchParams.get('body')?.includes('0000236'));
 
   await page.close();
   page = await createInvoicePage('B');

@@ -68,15 +68,43 @@ export class InvoicesService {
     }
   }
 
-  private async generateInvoiceNumber(tx: Prisma.TransactionClient): Promise<string> {
-    // Use PostgreSQL sequence for true atomic invoice numbering
-    // Must use transaction client to ensure atomicity with invoice creation
-    const result = await tx.$queryRaw<Array<{ nextval: string }>>`
-      SELECT nextval('invoice_number_short_seq') as nextval
-    `;
+  private formatInvoiceNumber(value: bigint): string {
+    return value.toString().padStart(7, '0');
+  }
 
-    const nextNumber = parseInt(result[0].nextval, 10);
-    return String(nextNumber).padStart(6, '0');
+  private async generateInvoiceNumber(tx: Prisma.TransactionClient): Promise<string> {
+    while (true) {
+      const [{ nextval }] = await tx.$queryRaw<Array<{ nextval: bigint }>>`
+        SELECT nextval('invoice_number_count_seq') as nextval
+      `;
+      const invoiceNumber = this.formatInvoiceNumber(nextval);
+      // Some historical numbers may already use the same string format.
+      const existing = await tx.invoice.findUnique({
+        where: { invoiceNumber },
+        select: { id: true },
+      });
+      if (!existing) return invoiceNumber;
+    }
+  }
+
+  private async reclaimLatestDraftNumber(tx: Prisma.TransactionClient, invoiceNumber: string) {
+    if (!/^\d{7,}$/.test(invoiceNumber)) return;
+
+    const [peek] = await tx.$queryRaw<Array<{ last_value: bigint; is_called: boolean }>>`
+      SELECT last_value, is_called FROM invoice_number_count_seq
+    `;
+    if (!peek.is_called || this.formatInvoiceNumber(peek.last_value) !== invoiceNumber) return;
+
+    // Lock the sequence against nextval until the delete commits, then recheck its
+    // position. RESTART participates in the transaction, unlike setval.
+    await tx.$executeRaw`ALTER SEQUENCE invoice_number_count_seq CACHE 1`;
+    const [sequence] = await tx.$queryRaw<Array<{ last_value: bigint; is_called: boolean }>>`
+      SELECT last_value, is_called FROM invoice_number_count_seq
+    `;
+    if (!sequence.is_called || this.formatInvoiceNumber(sequence.last_value) !== invoiceNumber) return;
+
+    // PostgreSQL requires a literal here. The value is a bigint read from the sequence.
+    await tx.$executeRawUnsafe(`ALTER SEQUENCE invoice_number_count_seq RESTART WITH ${sequence.last_value.toString()}`);
   }
 
   async createTelephoneConsultation(dto: CreateTelephoneConsultationDto, userId: string, ipAddress?: string, userAgent?: string) {
@@ -446,6 +474,8 @@ export class InvoicesService {
     }
 
     return runPermanentDelete(() => this.prisma.$transaction(async (tx) => {
+      // Keep issuance and payment updates from changing draft eligibility mid-delete.
+      await tx.$queryRaw`SELECT id FROM "Invoice" WHERE id = ${id}::uuid FOR UPDATE`;
       const invoice = await tx.invoice.findUnique({
         where: { id },
         select: {
@@ -466,6 +496,12 @@ export class InvoicesService {
       }
 
       await deleteInvoiceTree(tx, [id]);
+
+      if (invoice.status === InvoiceStatus.DRAFT &&
+          invoice.paymentStatus === InvoicePaymentStatus.UNPAID &&
+          invoice.paid.isZero()) {
+        await this.reclaimLatestDraftNumber(tx, invoice.invoiceNumber);
+      }
 
       await tx.auditLog.create({
         data: {
