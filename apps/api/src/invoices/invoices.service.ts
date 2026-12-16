@@ -68,35 +68,43 @@ export class InvoicesService {
     }
   }
 
-  private async generateInvoiceNumber(tx: Prisma.TransactionClient): Promise<string> {
-    // Use PostgreSQL sequence for true atomic invoice numbering
-    // Must use transaction client to ensure atomicity with invoice creation
-    const result = await tx.$queryRaw<Array<{ nextval: bigint }>>`
-      SELECT nextval('invoice_number_short_seq') as nextval
-    `;
+  private formatInvoiceNumber(value: bigint): string {
+    return value.toString().padStart(7, '0');
+  }
 
-    return result[0].nextval.toString().padStart(6, '0');
+  private async generateInvoiceNumber(tx: Prisma.TransactionClient): Promise<string> {
+    while (true) {
+      const [{ nextval }] = await tx.$queryRaw<Array<{ nextval: bigint }>>`
+        SELECT nextval('invoice_number_count_seq') as nextval
+      `;
+      const invoiceNumber = this.formatInvoiceNumber(nextval);
+      // Some historical numbers may already use the same string format.
+      const existing = await tx.invoice.findUnique({
+        where: { invoiceNumber },
+        select: { id: true },
+      });
+      if (!existing) return invoiceNumber;
+    }
   }
 
   private async reclaimLatestDraftNumber(tx: Prisma.TransactionClient, invoiceNumber: string) {
-    if (!/^\d{6,}$/.test(invoiceNumber)) return;
+    if (!/^\d{7,}$/.test(invoiceNumber)) return;
 
-    const padded = (value: bigint) => value.toString().padStart(6, '0');
     const [peek] = await tx.$queryRaw<Array<{ last_value: bigint; is_called: boolean }>>`
-      SELECT last_value, is_called FROM invoice_number_short_seq
+      SELECT last_value, is_called FROM invoice_number_count_seq
     `;
-    if (!peek.is_called || padded(peek.last_value) !== invoiceNumber) return;
+    if (!peek.is_called || this.formatInvoiceNumber(peek.last_value) !== invoiceNumber) return;
 
     // Lock the sequence against nextval until the delete commits, then recheck its
     // position. RESTART participates in the transaction, unlike setval.
-    await tx.$executeRaw`ALTER SEQUENCE invoice_number_short_seq CACHE 1`;
+    await tx.$executeRaw`ALTER SEQUENCE invoice_number_count_seq CACHE 1`;
     const [sequence] = await tx.$queryRaw<Array<{ last_value: bigint; is_called: boolean }>>`
-      SELECT last_value, is_called FROM invoice_number_short_seq
+      SELECT last_value, is_called FROM invoice_number_count_seq
     `;
-    if (!sequence.is_called || padded(sequence.last_value) !== invoiceNumber) return;
+    if (!sequence.is_called || this.formatInvoiceNumber(sequence.last_value) !== invoiceNumber) return;
 
     // PostgreSQL requires a literal here. The value is a bigint read from the sequence.
-    await tx.$executeRawUnsafe(`ALTER SEQUENCE invoice_number_short_seq RESTART WITH ${sequence.last_value.toString()}`);
+    await tx.$executeRawUnsafe(`ALTER SEQUENCE invoice_number_count_seq RESTART WITH ${sequence.last_value.toString()}`);
   }
 
   async createTelephoneConsultation(dto: CreateTelephoneConsultationDto, userId: string, ipAddress?: string, userAgent?: string) {

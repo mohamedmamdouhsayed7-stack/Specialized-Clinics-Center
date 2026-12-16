@@ -5,7 +5,7 @@ import { InvoicesService } from './invoices.service';
 jest.setTimeout(30000);
 
 const nextNumber = (invoiceNumber: string) =>
-  String(BigInt(invoiceNumber) + 1n).padStart(6, '0');
+  String(BigInt(invoiceNumber) + 1n).padStart(7, '0');
 
 describe('invoice number reuse after draft hard delete (disposable PostgreSQL)', () => {
   const prisma = new PrismaClient();
@@ -67,6 +67,7 @@ describe('invoice number reuse after draft hard delete (disposable PostgreSQL)',
 
   it('reuses the number of the latest unpaid draft exactly once, then continues the sequence', async () => {
     const first = await createDraft();
+    expect(first.invoiceNumber).toMatch(/^\d{7,}$/);
     await hardDelete(first.id);
     expect(await prisma.invoice.findUnique({ where: { id: first.id } })).toBeNull();
 
