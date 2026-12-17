@@ -24,6 +24,7 @@ const InvoiceDetail = lazy(() => import('./pages/InvoiceDetail'))
 const ReportsPage = lazy(() => import('./pages/ReportsPage'))
 const DailyClosingPage = lazy(() => import('./pages/DailyClosingPage'))
 const SettingsPage = lazy(() => import('./pages/SettingsPage'))
+const ItPage = lazy(() => import('./pages/ItPage'))
 import ProtectedRoute from './components/ProtectedRoute'
 import { ToastProvider } from './contexts/ToastContext'
 import Skeleton from './components/Skeleton'
@@ -214,6 +215,14 @@ function App() {
               element={
                 <ProtectedRoute allowedRoles={['ADMIN']}>
                   <SettingsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/it"
+              element={
+                <ProtectedRoute requireIt>
+                  <ItPage />
                 </ProtectedRoute>
               }
             />

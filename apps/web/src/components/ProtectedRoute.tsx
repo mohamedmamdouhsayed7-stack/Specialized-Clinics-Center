@@ -5,9 +5,10 @@ import AuthenticatedLayout from './AuthenticatedLayout';
 interface ProtectedRouteProps {
   children: React.ReactNode;
   allowedRoles?: ('ADMIN' | 'RECEPTIONIST')[];
+  requireIt?: boolean;
 }
 
-export default function ProtectedRoute({ children, allowedRoles }: ProtectedRouteProps) {
+export default function ProtectedRoute({ children, allowedRoles, requireIt }: ProtectedRouteProps) {
   const { isAuthenticated, user, isLoading } = useAuth();
 
   if (isLoading) {
@@ -23,6 +24,10 @@ export default function ProtectedRoute({ children, allowedRoles }: ProtectedRout
   }
 
   if (allowedRoles && user && !allowedRoles.includes(user.role)) {
+    return <Navigate to="/dashboard" replace />;
+  }
+
+  if (requireIt && !user?.itAccess) {
     return <Navigate to="/dashboard" replace />;
   }
 

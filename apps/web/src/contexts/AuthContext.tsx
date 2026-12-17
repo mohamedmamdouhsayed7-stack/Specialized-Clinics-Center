@@ -7,6 +7,7 @@ interface User {
   email: string;
   name: string;
   role: 'ADMIN' | 'RECEPTIONIST';
+  itAccess?: boolean;
 }
 
 interface RefreshResponse {
