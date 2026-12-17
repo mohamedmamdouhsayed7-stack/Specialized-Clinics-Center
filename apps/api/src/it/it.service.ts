@@ -5,8 +5,11 @@ import {
   UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
+import { ConfigService } from '@nestjs/config';
+import { createHmac } from 'crypto';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
+import { bumpInvoiceCounterEpoch, readInvoiceCounterEpoch } from '../common/invoice-counter-epoch';
 
 const SEQUENCE_NAME = 'invoice_number_count_seq';
 const ENTITY_TYPE = 'InvoiceNumberSequence';
@@ -31,14 +34,27 @@ interface PreviewTokenPayload {
   target?: string;
   lastValue?: string;
   isCalled?: boolean;
+  epoch?: string;
 }
 
 @Injectable()
 export class ItService {
+  // Preview tokens are signed with a key derived from JWT_SECRET via HMAC, so
+  // they can never be confused with access/refresh tokens: the auth guards
+  // verify against JWT_SECRET itself and will reject these, and the IT set
+  // endpoint verifies against this derived key only.
+  private readonly previewSecret: string;
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly jwtService: JwtService,
-  ) {}
+    configService: ConfigService,
+  ) {
+    const jwtSecret = configService.getOrThrow<string>('JWT_SECRET');
+    this.previewSecret = createHmac('sha256', jwtSecret)
+      .update('scc:it-invoice-counter-preview:v1')
+      .digest('hex');
+  }
 
   private format(value: bigint): string {
     return value.toString().padStart(7, '0');
@@ -155,6 +171,7 @@ export class ItService {
     const direction =
       target > currentNext ? 'forward' : target === currentNext ? 'unchanged' : 'backward';
     const allowed = direction === 'forward' && !existing;
+    const epoch = await readInvoiceCounterEpoch(this.prisma);
 
     const previewToken = await this.jwtService.signAsync(
       {
@@ -163,8 +180,9 @@ export class ItService {
         target: target.toString(),
         lastValue: sequence.last_value.toString(),
         isCalled: sequence.is_called,
+        epoch: epoch.toString(),
       },
-      { expiresIn: PREVIEW_TOKEN_TTL },
+      { secret: this.previewSecret, expiresIn: PREVIEW_TOKEN_TTL },
     );
 
     return {
@@ -204,7 +222,9 @@ export class ItService {
 
     let payload: PreviewTokenPayload;
     try {
-      payload = await this.jwtService.verifyAsync<PreviewTokenPayload>(previewToken ?? '');
+      payload = await this.jwtService.verifyAsync<PreviewTokenPayload>(previewToken ?? '', {
+        secret: this.previewSecret,
+      });
     } catch {
       throw new UnauthorizedException(
         'Preview token is invalid or expired; run a new preview before saving',
@@ -224,8 +244,13 @@ export class ItService {
       await tx.$executeRaw`ALTER SEQUENCE invoice_number_count_seq CACHE 1`;
       const sequence = await this.readSequenceState(tx);
       const currentNext = this.nextToAllocate(sequence);
+      const epoch = await readInvoiceCounterEpoch(tx);
 
+      // The epoch marker catches drift that last_value/is_called cannot see:
+      // e.g. allocate-then-delete returns the sequence to the exact state the
+      // preview captured, but the counter observably changed twice.
       if (
+        payload.epoch !== epoch.toString() ||
         payload.lastValue !== sequence.last_value.toString() ||
         payload.isCalled !== sequence.is_called
       ) {
@@ -250,6 +275,7 @@ export class ItService {
 
       // RESTART WITH target makes the next nextval return target itself.
       await tx.$executeRawUnsafe(`ALTER SEQUENCE invoice_number_count_seq RESTART WITH ${target.toString()}`);
+      await bumpInvoiceCounterEpoch(tx);
 
       await tx.auditLog.create({
         data: {

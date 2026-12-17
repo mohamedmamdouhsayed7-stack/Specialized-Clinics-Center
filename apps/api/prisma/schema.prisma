@@ -361,3 +361,9 @@ model AuditLog {
   @@index([entityType, entityId])
   @@index([createdAt])
 }
+
+model InvoiceCounterEpoch {
+  key       String   @id
+  epoch     BigInt
+  updatedAt DateTime @updatedAt
+}

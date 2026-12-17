@@ -344,14 +344,31 @@ describe('IT console access and invoice counter tools (disposable PostgreSQL)', 
         .send({ targetNumber: target, previewToken: 'not-a-jwt', reason: 'forged', confirm: true })
         .expect(401);
 
-      // A real access token is not a preview token.
+      // A real access token is signed with JWT_SECRET, not the derived
+      // preview key, so it is rejected as a preview credential.
       await request(app.getHttpServer())
         .post('/api/it/invoice-counter')
         .set('Authorization', `Bearer ${itToken}`)
         .send({ targetNumber: target, previewToken: itToken, reason: 'access token as preview', confirm: true })
-        .expect(409);
+        .expect(401);
 
       expect(await currentNextNumber()).toBe(next);
+    });
+
+    it('rejects a preview token when used as a login credential', async () => {
+      const next = await currentNextNumber();
+      const previewToken = await previewTokenFor(pad7(next + 80n));
+
+      // The preview token is signed with a derived key, so the JWT auth
+      // guard must refuse it on every protected route.
+      await request(app.getHttpServer())
+        .get('/api/it/invoice-counter')
+        .set('Authorization', `Bearer ${previewToken}`)
+        .expect(401);
+      await request(app.getHttpServer())
+        .get('/api/invoices')
+        .set('Authorization', `Bearer ${previewToken}`)
+        .expect(401);
     });
 
     it('rejects backward, unchanged, duplicate, and stale-preview targets server-side', async () => {
@@ -471,6 +488,52 @@ describe('IT console access and invoice counter tools (disposable PostgreSQL)', 
 
       const statuses = [first.status, second.status].sort();
       expect(statuses).toEqual([201, 409]);
+      expect(await currentNextNumber()).toBe(target);
+    });
+
+    it('rejects a replayed preview after allocate-then-delete restores identical sequence state', async () => {
+      // Reach is_called=false (a released number staged for reuse) so that
+      // create-then-delete returns last_value/is_called to the same values.
+      const setup = await createInvoiceThroughService();
+      await invoicesService.hardDelete(setup.id, itUserId, UserRole.ADMIN, '127.0.0.1', 'it-spec');
+
+      const stateBefore = await sequenceState();
+      expect(stateBefore.is_called).toBe(false);
+
+      const next = await currentNextNumber();
+      const target = next + 200n;
+      const auditsBefore = await counterSetAuditCount();
+      const staleToken = await previewTokenFor(pad7(target));
+
+      // Allocate the pending number, then delete it permanently: the
+      // sequence returns to exactly the state captured by the preview.
+      const invoice = await createInvoiceThroughService();
+      await invoicesService.hardDelete(invoice.id, itUserId, UserRole.ADMIN, '127.0.0.1', 'it-spec');
+
+      const stateAfter = await sequenceState();
+      expect(stateAfter.last_value).toBe(stateBefore.last_value);
+      expect(stateAfter.is_called).toBe(stateBefore.is_called);
+      expect(await currentNextNumber()).toBe(next);
+
+      // last_value/is_called alone cannot detect this drift — the epoch
+      // marker advanced twice (allocation + release) and must reject it.
+      const response = await request(app.getHttpServer())
+        .post('/api/it/invoice-counter')
+        .set('Authorization', `Bearer ${itToken}`)
+        .send({ targetNumber: pad7(target), previewToken: staleToken, reason: 'replayed preview', confirm: true })
+        .expect(409);
+      expect(response.body.message).toMatch(/changed since the preview/i);
+
+      expect(await currentNextNumber()).toBe(next);
+      expect(await counterSetAuditCount()).toBe(auditsBefore);
+
+      // A fresh preview against the restored state succeeds.
+      const freshToken = await previewTokenFor(pad7(target));
+      await request(app.getHttpServer())
+        .post('/api/it/invoice-counter')
+        .set('Authorization', `Bearer ${itToken}`)
+        .send({ targetNumber: pad7(target), previewToken: freshToken, reason: 'fresh preview after replay rejection', confirm: true })
+        .expect(201);
       expect(await currentNextNumber()).toBe(target);
     });
 

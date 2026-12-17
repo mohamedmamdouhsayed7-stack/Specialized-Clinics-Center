@@ -11,6 +11,7 @@ import { CreateReplacementDto } from './dto/create-replacement.dto';
 import { Decimal } from '@prisma/client/runtime/library';
 import { runPermanentDelete } from '../common/permanent-delete';
 import { deleteInvoiceTree } from '../common/delete-invoice-tree';
+import { bumpInvoiceCounterEpoch } from '../common/invoice-counter-epoch';
 
 const INVOICE_ITEM_INCLUDE = {
   invoiceItems: {
@@ -83,7 +84,12 @@ export class InvoicesService {
         where: { invoiceNumber },
         select: { id: true },
       });
-      if (!existing) return invoiceNumber;
+      if (!existing) {
+        // Every real allocation advances the counter change marker so the IT
+        // console detects drift even if last_value/is_called later repeat.
+        await bumpInvoiceCounterEpoch(tx);
+        return invoiceNumber;
+      }
     }
   }
 
@@ -505,6 +511,11 @@ export class InvoicesService {
       // is permanently removed frees its number for the next invoice. Older numbers
       // are never reclaimed, so existing invoices keep their numbers.
       const numberReclaimed = await this.reclaimLatestInvoiceNumber(tx, invoice.invoiceNumber);
+      if (numberReclaimed) {
+        // Releasing the latest number changes the counter state; mark it so a
+        // previously issued IT preview cannot be replayed against it.
+        await bumpInvoiceCounterEpoch(tx);
+      }
 
       await tx.auditLog.create({
         data: {
