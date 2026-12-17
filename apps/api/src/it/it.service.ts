@@ -161,6 +161,7 @@ export class ItService {
   async previewInvoiceCounter(targetNumber: string, userId: string) {
     const { target, formatted } = this.parseManualTarget(targetNumber);
 
+    const epoch = await readInvoiceCounterEpoch(this.prisma);
     const sequence = await this.readSequenceState(this.prisma);
     const currentNext = this.nextToAllocate(sequence);
     const existing = await this.prisma.invoice.findUnique({
@@ -171,7 +172,9 @@ export class ItService {
     const direction =
       target > currentNext ? 'forward' : target === currentNext ? 'unchanged' : 'backward';
     const allowed = direction === 'forward' && !existing;
-    const epoch = await readInvoiceCounterEpoch(this.prisma);
+    if (epoch !== await readInvoiceCounterEpoch(this.prisma)) {
+      throw new ConflictException('Invoice counter changed during the preview; run a new preview before saving');
+    }
 
     const previewToken = await this.jwtService.signAsync(
       {

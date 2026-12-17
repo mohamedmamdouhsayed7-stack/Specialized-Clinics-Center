@@ -12,11 +12,12 @@ export const INVOICE_COUNTER_EPOCH_KEY = 'invoice_number_count_seq';
 export async function bumpInvoiceCounterEpoch(
   tx: Prisma.TransactionClient,
 ): Promise<void> {
-  await tx.$executeRaw`
+  const updated = await tx.$executeRaw`
     UPDATE "InvoiceCounterEpoch"
     SET "epoch" = "epoch" + 1, "updatedAt" = now()
     WHERE "key" = ${INVOICE_COUNTER_EPOCH_KEY}
   `;
+  if (updated !== 1) throw new Error('Invoice counter epoch row is missing');
 }
 
 /** Reads the current change marker. Read-only; safe outside a transaction. */
@@ -26,5 +27,6 @@ export async function readInvoiceCounterEpoch(
   const [row] = await client.$queryRaw<Array<{ epoch: bigint }>>`
     SELECT "epoch" FROM "InvoiceCounterEpoch" WHERE "key" = ${INVOICE_COUNTER_EPOCH_KEY}
   `;
-  return row?.epoch ?? 0n;
+  if (!row) throw new Error('Invoice counter epoch row is missing');
+  return row.epoch;
 }
