@@ -7,6 +7,10 @@ export class SetInvoiceCounterDto {
 
   @IsString()
   @IsNotEmpty()
+  previewToken: string;
+
+  @IsString()
+  @IsNotEmpty()
   @MaxLength(500)
   reason: string;
 

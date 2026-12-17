@@ -15,8 +15,8 @@ export class ItController {
   }
 
   @Get('invoice-counter/preview')
-  previewInvoiceCounter(@Query('target') target: string) {
-    return this.itService.previewInvoiceCounter(target ?? '');
+  previewInvoiceCounter(@Query('target') target: string, @Request() req) {
+    return this.itService.previewInvoiceCounter(target ?? '', req.user.id);
   }
 
   @Post('invoice-counter')
@@ -25,6 +25,7 @@ export class ItController {
     const userAgent = req.headers['user-agent'];
     return this.itService.setInvoiceCounter(
       dto.targetNumber,
+      dto.previewToken,
       dto.reason,
       dto.confirm,
       req.user.id,

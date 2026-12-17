@@ -1,27 +1,52 @@
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { JwtService } from '@nestjs/jwt';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../database/prisma.service';
 
 const SEQUENCE_NAME = 'invoice_number_count_seq';
 const ENTITY_TYPE = 'InvoiceNumberSequence';
 const MAX_AVAILABLE_SCAN = 10000;
+// Manual counter moves may only target serials inside the 7-digit range.
+// The natural sequence is free to continue past this cap; only the IT
+// console's manual set is bounded so a typo cannot push nextval toward
+// the BIGINT limit.
+const MAX_MANUAL_TARGET = 9_999_999n;
+const MIN_MANUAL_TARGET = 1n;
+const PREVIEW_TOKEN_TTL = '5m';
+const PREVIEW_PURPOSE = 'it-invoice-counter-preview';
 
 interface SequenceState {
   last_value: bigint;
   is_called: boolean;
 }
 
+interface PreviewTokenPayload {
+  purpose?: string;
+  sub?: string;
+  target?: string;
+  lastValue?: string;
+  isCalled?: boolean;
+}
+
 @Injectable()
 export class ItService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly jwtService: JwtService,
+  ) {}
 
   private format(value: bigint): string {
     return value.toString().padStart(7, '0');
   }
 
   private nextToAllocate(state: SequenceState): bigint {
-    // is_called=false means last_value is reserved for reuse (or never used);
-    // the next nextval returns last_value itself.
+    // is_called=false means last_value is the next value nextval will return
+    // (freshly seeded, manually restarted, or released by a delete).
     return state.is_called ? state.last_value + 1n : state.last_value;
   }
 
@@ -30,6 +55,26 @@ export class ItService {
       SELECT last_value, is_called FROM invoice_number_count_seq
     `;
     return sequence;
+  }
+
+  /**
+   * Validates a manually entered target before any SQL runs. Manual moves
+   * are bounded to the 7-digit serial range; the natural counter may still
+   * allocate beyond it.
+   */
+  private parseManualTarget(targetNumber: string): { target: bigint; formatted: string } {
+    if (!/^\d{7,}$/.test(targetNumber ?? '')) {
+      throw new BadRequestException(
+        'targetNumber must be a numeric invoice serial of at least 7 digits',
+      );
+    }
+    const target = BigInt(targetNumber);
+    if (target < MIN_MANUAL_TARGET || target > MAX_MANUAL_TARGET) {
+      throw new BadRequestException(
+        `targetNumber must be between ${this.format(MIN_MANUAL_TARGET)} and ${this.format(MAX_MANUAL_TARGET)}`,
+      );
+    }
+    return { target, formatted: this.format(target) };
   }
 
   private async firstAvailableNumber(from: bigint) {
@@ -46,6 +91,34 @@ export class ItService {
     throw new ConflictException('Could not find an available invoice number within the scan limit');
   }
 
+  /**
+   * When is_called=false the sequence is staged on last_value: the next
+   * nextval returns it. That alone does not prove the value was released by
+   * a delete — it also happens after seeding or a manual restart. Only an
+   * audit record of a permanent delete releasing this exact number upgrades
+   * the state to "reserved for reuse".
+   */
+  private async describePendingAllocation(sequence: SequenceState) {
+    if (sequence.is_called) return null;
+    const number = this.format(sequence.last_value);
+    const releaseAudit = await this.prisma.auditLog.findFirst({
+      where: {
+        entityType: 'Invoice',
+        action: 'DELETE_PERMANENT',
+        afterState: { path: ['invoiceNumberReleasedForReuse'], equals: number },
+      },
+      orderBy: { createdAt: 'desc' },
+      select: { id: true, entityId: true, createdAt: true },
+    });
+    return {
+      number,
+      kind: releaseAudit ? ('reserved-for-reuse' as const) : ('ready-to-allocate' as const),
+      ...(releaseAudit
+        ? { releasedAt: releaseAudit.createdAt.toISOString(), deletedInvoiceId: releaseAudit.entityId }
+        : {}),
+    };
+  }
+
   /** Read-only snapshot. Takes no sequence lock and consumes no numbers. */
   async getInvoiceCounterDiagnostics() {
     const sequence = await this.readSequenceState(this.prisma);
@@ -59,19 +132,18 @@ export class ItService {
       isCalled: sequence.is_called,
       nextNumber: this.format(nextRaw),
       nextAvailableNumber: this.format(nextAvailable),
-      // After a delete-triggered RESTART the sequence sits on the freed number
-      // with is_called=false until the next invoice claims it.
-      reservedForReuseNumber: sequence.is_called ? null : this.format(sequence.last_value),
+      pendingAllocation: await this.describePendingAllocation(sequence),
     };
   }
 
-  /** Read-only preview. Returns the comparison the operator must confirm. */
-  async previewInvoiceCounter(targetNumber: string) {
-    if (!/^\d{7,}$/.test(targetNumber)) {
-      throw new BadRequestException('targetNumber must be a numeric invoice serial of at least 7 digits');
-    }
-    const target = BigInt(targetNumber);
-    const formatted = this.format(target);
+  /**
+   * Read-only preview. Returns the comparison the operator must confirm plus
+   * a short-lived signed token binding this user, the target, and the exact
+   * sequence state that was displayed. The token is required by the set
+   * endpoint and is re-validated under the sequence lock.
+   */
+  async previewInvoiceCounter(targetNumber: string, userId: string) {
+    const { target, formatted } = this.parseManualTarget(targetNumber);
 
     const sequence = await this.readSequenceState(this.prisma);
     const currentNext = this.nextToAllocate(sequence);
@@ -80,23 +152,42 @@ export class ItService {
       select: { id: true },
     });
 
+    const direction =
+      target > currentNext ? 'forward' : target === currentNext ? 'unchanged' : 'backward';
+    const allowed = direction === 'forward' && !existing;
+
+    const previewToken = await this.jwtService.signAsync(
+      {
+        purpose: PREVIEW_PURPOSE,
+        sub: userId,
+        target: target.toString(),
+        lastValue: sequence.last_value.toString(),
+        isCalled: sequence.is_called,
+      },
+      { expiresIn: PREVIEW_TOKEN_TTL },
+    );
+
     return {
       currentNextNumber: this.format(currentNext),
       targetNumber: formatted,
-      direction: target > currentNext ? 'forward' : target === currentNext ? 'unchanged' : 'backward',
+      direction,
       targetAlreadyUsed: Boolean(existing),
-      allowed: target > currentNext && !existing,
+      allowed,
+      previewToken,
+      previewExpiresAt: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
     };
   }
 
   /**
-   * Move the counter forward. Runs inside one transaction with the sequence
-   * locked (ALTER SEQUENCE ... CACHE 1 blocks nextval until commit) and writes
-   * the AuditLog row in the same transaction, so the change and its record
-   * commit or roll back together.
+   * Move the counter forward. Requires a valid preview token matching this
+   * user, target, and the sequence state shown at preview time. Runs inside
+   * one transaction with the sequence locked (ALTER SEQUENCE ... CACHE 1
+   * blocks nextval until commit) and writes the AuditLog row in the same
+   * transaction, so the change and its record commit or roll back together.
    */
   async setInvoiceCounter(
     targetNumber: string,
+    previewToken: string,
     reason: string,
     confirm: boolean,
     userId: string,
@@ -109,16 +200,39 @@ export class ItService {
     if (!reason?.trim()) {
       throw new BadRequestException('A reason is required to change the invoice counter');
     }
-    if (!/^\d{7,}$/.test(targetNumber)) {
-      throw new BadRequestException('targetNumber must be a numeric invoice serial of at least 7 digits');
+    const { target, formatted } = this.parseManualTarget(targetNumber);
+
+    let payload: PreviewTokenPayload;
+    try {
+      payload = await this.jwtService.verifyAsync<PreviewTokenPayload>(previewToken ?? '');
+    } catch {
+      throw new UnauthorizedException(
+        'Preview token is invalid or expired; run a new preview before saving',
+      );
     }
-    const target = BigInt(targetNumber);
-    const formatted = this.format(target);
+    if (
+      payload.purpose !== PREVIEW_PURPOSE ||
+      payload.sub !== userId ||
+      payload.target !== target.toString()
+    ) {
+      throw new ConflictException(
+        'Preview does not match this request; run a new preview before saving',
+      );
+    }
 
     return this.prisma.$transaction(async (tx) => {
       await tx.$executeRaw`ALTER SEQUENCE invoice_number_count_seq CACHE 1`;
       const sequence = await this.readSequenceState(tx);
       const currentNext = this.nextToAllocate(sequence);
+
+      if (
+        payload.lastValue !== sequence.last_value.toString() ||
+        payload.isCalled !== sequence.is_called
+      ) {
+        throw new ConflictException(
+          'Invoice counter changed since the preview; run a new preview before saving',
+        );
+      }
 
       if (target <= currentNext) {
         throw new BadRequestException(

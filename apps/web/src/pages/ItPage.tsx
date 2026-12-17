@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { RefreshCw, Save, Eye } from 'lucide-react';
-import { itService, InvoiceCounterPreview } from '../services/it.service';
+import { itService, ApiError, InvoiceCounterPreview } from '../services/it.service';
 import { useToast } from '../contexts/ToastContext';
 import PageHeader from '../components/PageHeader';
 import Skeleton from '../components/Skeleton';
@@ -26,6 +26,14 @@ export default function ItPage() {
   const [confirmed, setConfirmed] = useState(false);
   const [previewing, setPreviewing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [now, setNow] = useState(() => Date.now());
+
+  // Keep the preview-expiry check fresh while a preview is on screen.
+  useEffect(() => {
+    if (!preview) return;
+    const timer = setInterval(() => setNow(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, [preview]);
 
   const { data: counter, isLoading: counterLoading, refetch: refetchCounter } = useQuery({
     queryKey: ['it-invoice-counter'],
@@ -47,6 +55,7 @@ export default function ItPage() {
   const handlePreview = async () => {
     setPreviewing(true);
     setPreview(null);
+    setConfirmed(false);
     try {
       const result = await itService.previewInvoiceCounter(targetNumber.trim());
       setPreview(result);
@@ -57,12 +66,17 @@ export default function ItPage() {
     }
   };
 
+  // A preview is single-use: once it expires or the counter state changed,
+  // the operator must preview again before saving.
+  const previewExpired = preview ? new Date(preview.previewExpiresAt).getTime() <= now : false;
+
   const handleSave = async () => {
-    if (!preview?.allowed || !reason.trim() || !confirmed) return;
+    if (!preview?.allowed || previewExpired || !reason.trim() || !confirmed) return;
     setSaving(true);
     try {
       const result = await itService.setInvoiceCounter({
         targetNumber: targetNumber.trim(),
+        previewToken: preview.previewToken,
         reason: reason.trim(),
         confirm: true,
       });
@@ -76,14 +90,22 @@ export default function ItPage() {
         queryClient.invalidateQueries({ queryKey: ['it-operations'] }),
       ]);
     } catch (error) {
-      showToast({ type: 'error', message: error instanceof Error ? error.message : t('it.updateFailed') });
+      const apiError = error as ApiError;
+      if (apiError.status === 409 || apiError.status === 401) {
+        // Stale or invalid preview: clear the confirmation and ask for a new one.
+        showToast({ type: 'error', message: t('it.previewStale') });
+        setPreview(null);
+        setConfirmed(false);
+      } else {
+        showToast({ type: 'error', message: error instanceof Error ? error.message : t('it.updateFailed') });
+      }
       await refetchCounter();
     } finally {
       setSaving(false);
     }
   };
 
-  const canSave = Boolean(preview?.allowed && reason.trim() && confirmed && !saving);
+  const canSave = Boolean(preview?.allowed && !previewExpired && reason.trim() && confirmed && !saving);
 
   return (
     <div className="page-container">
@@ -114,8 +136,19 @@ export default function ItPage() {
               <dd className="font-mono text-lg font-semibold text-[#102F63]" dir="ltr">{counter.nextAvailableNumber}</dd>
             </div>
             <div>
-              <dt className="text-[#64748B]">{t('it.reservedForReuse')}</dt>
-              <dd className="font-mono text-lg font-semibold text-[#102F63]" dir="ltr">{counter.reservedForReuseNumber ?? '—'}</dd>
+              <dt className="text-[#64748B]">
+                {counter.pendingAllocation
+                  ? t(`it.pendingKind.${counter.pendingAllocation.kind}`)
+                  : t('it.pendingAllocation')}
+              </dt>
+              <dd className="font-mono text-lg font-semibold text-[#102F63]" dir="ltr">
+                {counter.pendingAllocation?.number ?? '—'}
+              </dd>
+              {counter.pendingAllocation?.releasedAt && (
+                <dd className="text-xs text-[#94A3B8]">
+                  {formatDateTime(counter.pendingAllocation.releasedAt, i18n.language)}
+                </dd>
+              )}
             </div>
             <div>
               <dt className="text-[#64748B]">{t('it.readAt')}</dt>
@@ -141,8 +174,13 @@ export default function ItPage() {
                 inputMode="numeric"
                 placeholder="0000236"
                 value={targetNumber}
-                onChange={(event) => { setTargetNumber(event.target.value); setPreview(null); }}
+                onChange={(event) => {
+                  setTargetNumber(event.target.value);
+                  setPreview(null);
+                  setConfirmed(false);
+                }}
               />
+              <p className="text-xs text-[#94A3B8] mt-1">{t('it.targetRangeHint')}</p>
             </div>
             <div>
               <label className="block text-sm font-medium text-[#334155] mb-1" htmlFor="it-reason">
@@ -202,8 +240,12 @@ export default function ItPage() {
                     </div>
                   )}
                 </dl>
-                <p className={`mt-3 text-xs font-medium ${preview.allowed ? 'text-[#16803C]' : 'text-[#B91C1C]'}`}>
-                  {preview.allowed ? t('it.previewAllowed') : t('it.previewRejected')}
+                <p className={`mt-3 text-xs font-medium ${preview.allowed && !previewExpired ? 'text-[#16803C]' : 'text-[#B91C1C]'}`}>
+                  {previewExpired
+                    ? t('it.previewExpired')
+                    : preview.allowed
+                      ? t('it.previewAllowed')
+                      : t('it.previewRejected')}
                 </p>
               </div>
             )}

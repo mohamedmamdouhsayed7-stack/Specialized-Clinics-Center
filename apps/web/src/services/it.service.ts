@@ -1,6 +1,13 @@
 import { apiBaseUrl } from '../config/api';
 import { getAccessToken } from '../config/auth-token';
 
+export interface PendingAllocation {
+  number: string;
+  kind: 'ready-to-allocate' | 'reserved-for-reuse';
+  releasedAt?: string;
+  deletedInvoiceId?: string;
+}
+
 export interface InvoiceCounterDiagnostics {
   readAt: string;
   sequenceName: string;
@@ -8,7 +15,7 @@ export interface InvoiceCounterDiagnostics {
   isCalled: boolean;
   nextNumber: string;
   nextAvailableNumber: string;
-  reservedForReuseNumber: string | null;
+  pendingAllocation: PendingAllocation | null;
 }
 
 export interface InvoiceCounterPreview {
@@ -17,11 +24,17 @@ export interface InvoiceCounterPreview {
   direction: 'forward' | 'unchanged' | 'backward';
   targetAlreadyUsed: boolean;
   allowed: boolean;
+  previewToken: string;
+  previewExpiresAt: string;
 }
 
 export interface InvoiceCounterSetResult {
   previousNextNumber: string;
   nextNumber: string;
+}
+
+export interface ApiError extends Error {
+  status?: number;
 }
 
 export interface ItOperation {
@@ -43,10 +56,12 @@ class ItService {
     };
   }
 
-  private async parseError(response: globalThis.Response, fallback: string) {
+  private async parseError(response: globalThis.Response, fallback: string): Promise<ApiError> {
     const error = await response.json().catch(() => ({}));
     const message = Array.isArray(error.message) ? error.message.join(' ') : error.message;
-    return new Error(message || fallback);
+    const apiError: ApiError = new Error(message || fallback);
+    apiError.status = response.status;
+    return apiError;
   }
 
   async getInvoiceCounter(): Promise<InvoiceCounterDiagnostics> {
@@ -65,7 +80,7 @@ class ItService {
     return response.json();
   }
 
-  async setInvoiceCounter(data: { targetNumber: string; reason: string; confirm: boolean }): Promise<InvoiceCounterSetResult> {
+  async setInvoiceCounter(data: { targetNumber: string; previewToken: string; reason: string; confirm: boolean }): Promise<InvoiceCounterSetResult> {
     const response = await fetch(`${apiBaseUrl}/it/invoice-counter`, {
       method: 'POST',
       headers: this.getAuthHeaders(),
