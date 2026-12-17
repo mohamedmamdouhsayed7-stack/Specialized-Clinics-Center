@@ -11,6 +11,7 @@ import {
   Settings,
   X,
   Languages,
+  ServerCog,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { setLanguage } from '../i18n/config';
@@ -25,6 +26,7 @@ interface NavItem {
   path: string;
   icon: typeof LayoutDashboard;
   adminOnly?: boolean;
+  itOnly?: boolean;
 }
 
 const NAV_ITEMS: NavItem[] = [
@@ -36,6 +38,7 @@ const NAV_ITEMS: NavItem[] = [
   { labelKey: 'sidebar.invoices', path: '/invoices', icon: ReceiptText },
   { labelKey: 'sidebar.reports', path: '/reports', icon: BarChart3, adminOnly: true },
   { labelKey: 'sidebar.settings', path: '/settings', icon: Settings, adminOnly: true },
+  { labelKey: 'sidebar.it', path: '/it', icon: ServerCog, itOnly: true },
 ];
 
 export default function Sidebar({ isOpen, onClose }: SidebarProps) {
@@ -44,8 +47,11 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
   const navigate = useNavigate();
   const { user } = useAuth();
   const isAdmin = user?.role === 'ADMIN';
+  const isIt = user?.itAccess === true;
 
-  const items = NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
+  const items = NAV_ITEMS.filter((item) =>
+    item.itOnly ? isIt : !item.adminOnly || isAdmin,
+  );
 
   const isActive = (path: string) =>
     location.pathname === path || (path !== '/dashboard' && location.pathname.startsWith(path));

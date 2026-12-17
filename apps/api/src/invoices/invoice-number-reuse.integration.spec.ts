@@ -7,7 +7,7 @@ jest.setTimeout(30000);
 const nextNumber = (invoiceNumber: string) =>
   String(BigInt(invoiceNumber) + 1n).padStart(7, '0');
 
-describe('invoice number reuse after draft hard delete (disposable PostgreSQL)', () => {
+describe('invoice number reuse after hard delete of the latest allocation (disposable PostgreSQL)', () => {
   const prisma = new PrismaClient();
   const auditService = { log: jest.fn(), logUserAction: jest.fn() };
   const invoices = () => new InvoicesService(prisma as never, auditService as never);
@@ -91,7 +91,7 @@ describe('invoice number reuse after draft hard delete (disposable PostgreSQL)',
     expect(created.invoiceNumber).toBe(nextNumber(newer.invoiceNumber));
   });
 
-  it('does not reuse the number of an issued invoice', async () => {
+  it('reuses the number of a deleted issued invoice that still holds the latest allocation', async () => {
     const issued = await createDraft();
     await prisma.invoice.update({
       where: { id: issued.id },
@@ -101,11 +101,10 @@ describe('invoice number reuse after draft hard delete (disposable PostgreSQL)',
     await hardDelete(issued.id);
 
     const created = await createDraft();
-    expect(created.invoiceNumber).not.toBe(issued.invoiceNumber);
-    expect(created.invoiceNumber).toBe(nextNumber(issued.invoiceNumber));
+    expect(created.invoiceNumber).toBe(issued.invoiceNumber);
   });
 
-  it('does not reuse the number of a void invoice', async () => {
+  it('reuses the number of a deleted void invoice that still holds the latest allocation', async () => {
     const voided = await createDraft();
     await prisma.invoice.update({
       where: { id: voided.id },
@@ -115,11 +114,10 @@ describe('invoice number reuse after draft hard delete (disposable PostgreSQL)',
     await hardDelete(voided.id);
 
     const created = await createDraft();
-    expect(created.invoiceNumber).not.toBe(voided.invoiceNumber);
-    expect(created.invoiceNumber).toBe(nextNumber(voided.invoiceNumber));
+    expect(created.invoiceNumber).toBe(voided.invoiceNumber);
   });
 
-  it('does not reuse the number of a draft that is not fully unpaid', async () => {
+  it('reuses the number of a deleted partially paid invoice that still holds the latest allocation', async () => {
     const paid = await createDraft();
     await prisma.invoice.update({
       where: { id: paid.id },
@@ -129,8 +127,33 @@ describe('invoice number reuse after draft hard delete (disposable PostgreSQL)',
     await hardDelete(paid.id);
 
     const created = await createDraft();
-    expect(created.invoiceNumber).not.toBe(paid.invoiceNumber);
-    expect(created.invoiceNumber).toBe(nextNumber(paid.invoiceNumber));
+    expect(created.invoiceNumber).toBe(paid.invoiceNumber);
+  });
+
+  it('reuses the number of a deleted issued and fully paid telephone invoice, then continues', async () => {
+    // Mirrors the reported case: telephone consultation issued, payment
+    // recorded, permanently deleted, then the next invoice takes the number.
+    const consultation = await createDraft();
+
+    await invoices().updateStatus(
+      consultation.id,
+      { status: InvoiceStatus.ISSUED, paymentMethod: 'OTHER' },
+      userId,
+      UserRole.ADMIN,
+    );
+    const issuedInvoice = await prisma.invoice.findUniqueOrThrow({ where: { id: consultation.id } });
+    expect(issuedInvoice.status).toBe(InvoiceStatus.ISSUED);
+    expect(issuedInvoice.paymentStatus).toBe(InvoicePaymentStatus.PAID);
+    expect(await prisma.payment.count({ where: { invoiceId: consultation.id, status: 'RECORDED' } })).toBe(1);
+
+    await hardDelete(consultation.id);
+    expect(await prisma.payment.count({ where: { invoiceId: consultation.id } })).toBe(0);
+
+    const reused = await createDraft();
+    expect(reused.invoiceNumber).toBe(consultation.invoiceNumber);
+
+    const next = await createDraft();
+    expect(next.invoiceNumber).toBe(nextNumber(consultation.invoiceNumber));
   });
 
   it('keeps invoice numbers unique when creates race a direct draft delete', async () => {
@@ -183,6 +206,7 @@ describe('invoice number reuse after draft hard delete (disposable PostgreSQL)',
     const deletion = logs.find((log) => log.entityId === draft.id && log.action === 'DELETE_PERMANENT');
     const creation = logs.find((log) => log.entityId === reused.id && log.action === 'CREATE');
     expect(deletion?.beforeState).toMatchObject({ invoiceNumber: draft.invoiceNumber });
+    expect(deletion?.afterState).toMatchObject({ invoiceNumberReleasedForReuse: draft.invoiceNumber });
     expect(creation?.afterState).toMatchObject({ invoiceNumber: reused.invoiceNumber });
     expect(deletion?.entityId).not.toBe(creation?.entityId);
   });

@@ -14,6 +14,7 @@ import { InvoicesModule } from './invoices/invoices.module';
 import { PaymentsModule } from './payments/payments.module';
 import { ReportsModule } from './reports/reports.module';
 import { BackupModule } from './backup/backup.module';
+import { ItModule } from './it/it.module';
 import { MaintenanceModule } from './common/maintenance/maintenance.module';
 
 @Module({
@@ -90,6 +91,7 @@ import { MaintenanceModule } from './common/maintenance/maintenance.module';
     PaymentsModule,
     ReportsModule,
     BackupModule,
+    ItModule,
   ],
 })
 export class AppModule {}

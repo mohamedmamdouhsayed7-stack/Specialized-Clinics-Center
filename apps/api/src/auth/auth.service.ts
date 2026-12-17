@@ -65,6 +65,7 @@ export class AuthService {
       email: user.email,
       name: user.name,
       role: user.role,
+      itAccess: user.itAccess,
     };
   }
 
@@ -132,6 +133,7 @@ export class AuthService {
         email: user.email,
         name: user.name,
         role: user.role,
+        itAccess: user.itAccess,
       },
     };
   }
@@ -189,6 +191,7 @@ export class AuthService {
           email: storedToken.user.email,
           name: storedToken.user.name,
           role: storedToken.user.role,
+          itAccess: storedToken.user.itAccess,
         },
       };
     } catch {
@@ -240,6 +243,7 @@ export class AuthService {
       email: user.email,
       name: user.name,
       role: user.role,
+      itAccess: user.itAccess,
     };
   }
 

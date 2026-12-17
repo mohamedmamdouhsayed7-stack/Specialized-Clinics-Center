@@ -11,6 +11,7 @@ import { CreateReplacementDto } from './dto/create-replacement.dto';
 import { Decimal } from '@prisma/client/runtime/library';
 import { runPermanentDelete } from '../common/permanent-delete';
 import { deleteInvoiceTree } from '../common/delete-invoice-tree';
+import { bumpInvoiceCounterEpoch } from '../common/invoice-counter-epoch';
 
 const INVOICE_ITEM_INCLUDE = {
   invoiceItems: {
@@ -83,17 +84,24 @@ export class InvoicesService {
         where: { invoiceNumber },
         select: { id: true },
       });
-      if (!existing) return invoiceNumber;
+      if (!existing) {
+        // Every real allocation advances the counter change marker so the IT
+        // console detects drift even if last_value/is_called later repeat.
+        await bumpInvoiceCounterEpoch(tx);
+        return invoiceNumber;
+      }
     }
   }
 
-  private async reclaimLatestDraftNumber(tx: Prisma.TransactionClient, invoiceNumber: string) {
-    if (!/^\d{7,}$/.test(invoiceNumber)) return;
+  // Returns true when the deleted invoice held the sequence's latest allocation
+  // and the sequence was restarted so the next invoice reuses its number.
+  private async reclaimLatestInvoiceNumber(tx: Prisma.TransactionClient, invoiceNumber: string): Promise<boolean> {
+    if (!/^\d{7,}$/.test(invoiceNumber)) return false;
 
     const [peek] = await tx.$queryRaw<Array<{ last_value: bigint; is_called: boolean }>>`
       SELECT last_value, is_called FROM invoice_number_count_seq
     `;
-    if (!peek.is_called || this.formatInvoiceNumber(peek.last_value) !== invoiceNumber) return;
+    if (!peek.is_called || this.formatInvoiceNumber(peek.last_value) !== invoiceNumber) return false;
 
     // Lock the sequence against nextval until the delete commits, then recheck its
     // position. RESTART participates in the transaction, unlike setval.
@@ -101,10 +109,11 @@ export class InvoicesService {
     const [sequence] = await tx.$queryRaw<Array<{ last_value: bigint; is_called: boolean }>>`
       SELECT last_value, is_called FROM invoice_number_count_seq
     `;
-    if (!sequence.is_called || this.formatInvoiceNumber(sequence.last_value) !== invoiceNumber) return;
+    if (!sequence.is_called || this.formatInvoiceNumber(sequence.last_value) !== invoiceNumber) return false;
 
     // PostgreSQL requires a literal here. The value is a bigint read from the sequence.
     await tx.$executeRawUnsafe(`ALTER SEQUENCE invoice_number_count_seq RESTART WITH ${sequence.last_value.toString()}`);
+    return true;
   }
 
   async createTelephoneConsultation(dto: CreateTelephoneConsultationDto, userId: string, ipAddress?: string, userAgent?: string) {
@@ -497,10 +506,15 @@ export class InvoicesService {
 
       await deleteInvoiceTree(tx, [id]);
 
-      if (invoice.status === InvoiceStatus.DRAFT &&
-          invoice.paymentStatus === InvoicePaymentStatus.UNPAID &&
-          invoice.paid.isZero()) {
-        await this.reclaimLatestDraftNumber(tx, invoice.invoiceNumber);
+      // Reuse the number only when the deleted invoice held the sequence's latest
+      // allocation. Applies to every status on purpose: an issued/paid invoice that
+      // is permanently removed frees its number for the next invoice. Older numbers
+      // are never reclaimed, so existing invoices keep their numbers.
+      const numberReclaimed = await this.reclaimLatestInvoiceNumber(tx, invoice.invoiceNumber);
+      if (numberReclaimed) {
+        // Releasing the latest number changes the counter state; mark it so a
+        // previously issued IT preview cannot be replayed against it.
+        await bumpInvoiceCounterEpoch(tx);
       }
 
       await tx.auditLog.create({
@@ -519,7 +533,9 @@ export class InvoicesService {
             remaining: invoice.remaining.toString(),
             paymentStatus: invoice.paymentStatus,
           },
-          afterState: null,
+          afterState: numberReclaimed
+            ? { invoiceNumberReleasedForReuse: invoice.invoiceNumber }
+            : null,
           ipAddress,
           userAgent,
         },
